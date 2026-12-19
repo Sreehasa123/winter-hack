@@ -1,0 +1,27 @@
+@import './styles/theme.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, sans-serif;
+    background-color: #0b132b;
+    color: #f8fafc;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: 'Fredoka', ui-rounded, system-ui, sans-serif;
+  }
+
+  :focus-visible {
+    outline: 2px solid #f5c542;
+    outline-offset: 2px;
+  }
+}
