@@ -22,6 +22,7 @@ import type {
   AssignmentRecord,
   ExchangeRecord,
   ForbiddenPairRecord,
+  GiftNoteRecord,
   ParticipantRecord,
 } from '../shared/types';
 import { handleDropoutSchema } from '../shared/validation';
@@ -31,6 +32,7 @@ const PARTICIPANT_TABLE = process.env.PARTICIPANT_TABLE_NAME!;
 const WISHLIST_TABLE = process.env.WISHLIST_TABLE_NAME!;
 const FORBIDDEN_TABLE = process.env.FORBIDDEN_PAIR_TABLE_NAME!;
 const ASSIGNMENT_TABLE = process.env.ASSIGNMENT_TABLE_NAME!;
+const GIFT_NOTE_TABLE = process.env.GIFT_NOTE_TABLE_NAME!;
 const AUDIT_TABLE = process.env.AUDIT_LOG_TABLE_NAME!;
 const NOTIFY_FN_NAME = process.env.SEND_NOTIFICATIONS_FN_NAME;
 
@@ -167,6 +169,20 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   const nextVersion = exchange.drawVersion + 1;
   const nextOrganizer = repair.newOrganizerId ?? exchange.organizerId;
 
+  // Check if dropped user had an incoming GiftNote (whose giver wasn't necessarily in affectedGiverIds? actually their giver IS always in affectedGiverIds)
+  const incomingNoteRes = await ddb.send(
+    new QueryCommand({
+      TableName: GIFT_NOTE_TABLE,
+      IndexName: 'giftNoteByReceiver',
+      KeyConditionExpression: 'exchangeId = :eid AND receiverId = :rid',
+      ExpressionAttributeValues: { ':eid': exchange.id, ':rid': droppedUserId },
+    }),
+  );
+  const incomingNotes = (incomingNoteRes.Items ?? []) as GiftNoteRecord[];
+  const deleteIncomingKeys = incomingNotes
+    .filter((n) => !repair.affectedGiverIds.includes(n.giverId) && n.giverId !== droppedUserId)
+    .map((n) => ({ exchangeId: exchange.id, giverId: n.giverId }));
+
   const transactItems = [
     {
       Update: {
@@ -185,9 +201,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       Update: {
         TableName: PARTICIPANT_TABLE,
         Key: { id: targetParticipant.id },
-        UpdateExpression: 'SET #st = :dropped',
+        UpdateExpression: 'SET #st = :dropped, letterWritten = :falseVal',
         ExpressionAttributeNames: { '#st': 'status' },
-        ExpressionAttributeValues: { ':dropped': 'DROPPED' },
+        ExpressionAttributeValues: { ':dropped': 'DROPPED', ':falseVal': false },
       },
     },
     {
@@ -196,6 +212,18 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         Key: { exchangeId: exchange.id, giverId: droppedUserId },
       },
     },
+    {
+      Delete: {
+        TableName: GIFT_NOTE_TABLE,
+        Key: { exchangeId: exchange.id, giverId: droppedUserId },
+      },
+    },
+    ...deleteIncomingKeys.map((key) => ({
+      Delete: {
+        TableName: GIFT_NOTE_TABLE,
+        Key: key,
+      },
+    })),
     {
       Delete: {
         TableName: WISHLIST_TABLE,
@@ -210,8 +238,35 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           giverId,
           receiverId: repair.assignments[giverId]!,
           drawVersion: nextVersion,
+          boughtItemIds: [],
           updatedAt: now,
         },
+      },
+    })),
+    // Clear affected giver's saved letter & mark needsReaddressing; unaffected givers remain untouched
+    ...repair.affectedGiverIds.map((giverId) => ({
+      Put: {
+        TableName: GIFT_NOTE_TABLE,
+        Item: {
+          exchangeId: exchange.id,
+          giverId,
+          receiverId: repair.assignments[giverId]!,
+          body: '',
+          signatureMode: 'ANONYMOUS',
+          giftDescription: '',
+          status: 'DRAFT',
+          needsReaddressing: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+    })),
+    ...repair.affectedGiverIds.map((giverId) => ({
+      Update: {
+        TableName: PARTICIPANT_TABLE,
+        Key: { id: `${exchange.id}#${giverId}` },
+        UpdateExpression: 'SET letterWritten = :falseVal',
+        ExpressionAttributeValues: { ':falseVal': false },
       },
     })),
     {

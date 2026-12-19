@@ -3,13 +3,18 @@ import type {
   ExchangeRecord,
   ForbiddenPairInput,
   GiftQuestionRecord,
+  LetterSignaturePolicy,
+  SignatureMode,
   WishlistItem,
 } from '../../amplify/functions/shared/types';
 import { configureAmplifyClient } from './amplifyClient';
 import {
   mockEngine,
   type ExchangeDetailResponse,
+  type IncomingGiftNoteResponse,
+  type ListMembersResponse,
   type MyAssignmentResponse,
+  type MyLetterResponse,
   type QaResponse,
   type WishlistPayload,
 } from './mockEngine';
@@ -61,6 +66,22 @@ export const api = {
     return liveRequest<ExchangeDetailResponse>(`/exchanges/${encodeURIComponent(exchangeId)}`);
   },
 
+  async listMembers(exchangeId: string): Promise<ListMembersResponse> {
+    if (isMock()) return mockEngine.listMembers(exchangeId);
+    return liveRequest<ListMembersResponse>(`/exchanges/${encodeURIComponent(exchangeId)}/members`);
+  },
+
+  async transferOrganizer(exchangeId: string, newOrganizerId: string): Promise<void> {
+    if (isMock()) {
+      mockEngine.transferOrganizer(exchangeId, newOrganizerId);
+      return;
+    }
+    await liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/transfer-organizer`, {
+      method: 'POST',
+      body: JSON.stringify({ newOrganizerId }),
+    });
+  },
+
   async createExchange(input: {
     name: string;
     budgetAmount: number;
@@ -69,6 +90,8 @@ export const api = {
     displayName: string;
     city: string;
     singleCycleMode?: boolean;
+    letterSignaturePolicy?: LetterSignaturePolicy;
+    revealOpenAt?: string;
   }): Promise<ExchangeRecord> {
     if (isMock()) return mockEngine.createExchange(input);
     const res = await liveRequest<{ exchange: ExchangeRecord }>('/exchanges', {
@@ -168,6 +191,81 @@ export const api = {
     return liveRequest<WishlistPayload>(
       `/exchanges/${encodeURIComponent(exchangeId)}/recipient-wishlist`,
     );
+  },
+
+  async saveBoughtChecklist(exchangeId: string, boughtItemIds: string[]): Promise<string[]> {
+    if (isMock()) return mockEngine.saveBoughtChecklist(exchangeId, boughtItemIds);
+    const res = await liveRequest<{ boughtItemIds: string[] }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/recipient-wishlist/bought`,
+      { method: 'PUT', body: JSON.stringify({ boughtItemIds }) },
+    );
+    return res.boughtItemIds;
+  },
+
+  async getMyLetter(exchangeId: string): Promise<MyLetterResponse> {
+    if (isMock()) return mockEngine.getMyLetter(exchangeId);
+    return liveRequest<MyLetterResponse>(`/exchanges/${encodeURIComponent(exchangeId)}/my-letter`);
+  },
+
+  async saveMyLetter(
+    exchangeId: string,
+    input: {
+      body: string;
+      signatureMode: SignatureMode;
+      giftDescription?: string;
+      status?: 'DRAFT' | 'READY';
+    },
+  ): Promise<{ saved: boolean; letterWritten: boolean; signatureMode: SignatureMode }> {
+    if (isMock()) return mockEngine.saveMyLetter(exchangeId, input);
+    return liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/my-letter`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async openGifts(
+    exchangeId: string,
+    revealOpenAt?: string,
+  ): Promise<{ status: string; revealOpenAt: string }> {
+    if (isMock()) return mockEngine.openGifts(exchangeId, revealOpenAt);
+    return liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/open-gifts`, {
+      method: 'POST',
+      body: JSON.stringify({ revealOpenAt }),
+    });
+  },
+
+  async getMyGiftNote(exchangeId: string): Promise<IncomingGiftNoteResponse> {
+    if (isMock()) return mockEngine.getMyGiftNote(exchangeId);
+    return liveRequest<IncomingGiftNoteResponse>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/my-gift-note`,
+    );
+  },
+
+  async sendThankYou(exchangeId: string, thankYouText: string): Promise<void> {
+    if (isMock()) {
+      mockEngine.sendThankYou(exchangeId, thankYouText);
+      return;
+    }
+    await liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/thank-you`, {
+      method: 'POST',
+      body: JSON.stringify({ thankYouText }),
+    });
+  },
+
+  async reportMessage(
+    exchangeId: string,
+    targetType: 'QUESTION' | 'GIFT_NOTE',
+    targetId: string,
+    reason?: string,
+  ): Promise<void> {
+    if (isMock()) {
+      mockEngine.reportMessage(exchangeId, targetType, targetId, reason);
+      return;
+    }
+    await liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/report`, {
+      method: 'POST',
+      body: JSON.stringify({ targetType, targetId, reason }),
+    });
   },
 
   async getQa(exchangeId: string): Promise<QaResponse> {

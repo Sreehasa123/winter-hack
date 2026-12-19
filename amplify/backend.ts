@@ -11,11 +11,16 @@ import { auth } from './auth/resource';
 import { data } from './data/resource';
 import { createExchange } from './functions/create-exchange/resource';
 import { getMyAssignment } from './functions/get-my-assignment/resource';
+import { getMyGiftNote } from './functions/get-my-gift-note/resource';
 import { getRecipientWishlist } from './functions/get-recipient-wishlist/resource';
 import { handleDropout } from './functions/handle-dropout/resource';
 import { joinExchange } from './functions/join-exchange/resource';
+import { listMembers } from './functions/list-members/resource';
+import { openGifts } from './functions/open-gifts/resource';
 import { runDraw } from './functions/run-draw/resource';
+import { saveGiftNote } from './functions/save-gift-note/resource';
 import { sendNotifications } from './functions/send-notifications/resource';
+import { sendThankYou } from './functions/send-thank-you/resource';
 
 const backend = defineBackend({
   auth,
@@ -27,6 +32,11 @@ const backend = defineBackend({
   handleDropout,
   getRecipientWishlist,
   sendNotifications,
+  listMembers,
+  saveGiftNote,
+  openGifts,
+  getMyGiftNote,
+  sendThankYou,
 });
 
 // Harden Cognito: disable unauthenticated guest identities & enforce strong passwords
@@ -42,14 +52,14 @@ cfnUserPool.policies = {
   },
 };
 
-// Isolated KMS-encrypted DynamoDB Assignment table: NEVER exposed via AppSync/client models
-const assignmentStack = backend.createStack('SecretAssignmentStack');
-const assignmentKmsKey = new kms.Key(assignmentStack, 'AssignmentTableKey', {
+// Isolated KMS-encrypted DynamoDB Assignment and GiftNote tables: NEVER exposed via AppSync/client models
+const secretStack = backend.createStack('SecretAssignmentStack');
+const assignmentKmsKey = new kms.Key(secretStack, 'AssignmentTableKey', {
   enableKeyRotation: true,
-  description: 'KMS key encrypting Secret Santa Assignment table at rest',
+  description: 'KMS key encrypting Secret Santa Assignment and GiftNote tables at rest',
 });
 
-const assignmentTable = new dynamodb.Table(assignmentStack, 'AssignmentTable', {
+const assignmentTable = new dynamodb.Table(secretStack, 'AssignmentTable', {
   partitionKey: { name: 'exchangeId', type: dynamodb.AttributeType.STRING },
   sortKey: { name: 'giverId', type: dynamodb.AttributeType.STRING },
   billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
@@ -57,6 +67,23 @@ const assignmentTable = new dynamodb.Table(assignmentStack, 'AssignmentTable', {
   encryptionKey: assignmentKmsKey,
   pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
   removalPolicy: RemovalPolicy.DESTROY,
+});
+
+const giftNoteTable = new dynamodb.Table(secretStack, 'GiftNoteTable', {
+  partitionKey: { name: 'exchangeId', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'giverId', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+  encryptionKey: assignmentKmsKey,
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+  removalPolicy: RemovalPolicy.DESTROY,
+});
+
+giftNoteTable.addGlobalSecondaryIndex({
+  indexName: 'giftNoteByReceiver',
+  partitionKey: { name: 'exchangeId', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'receiverId', type: dynamodb.AttributeType.STRING },
+  projectionType: dynamodb.ProjectionType.ALL,
 });
 
 const tables = backend.data.resources.tables;
@@ -74,6 +101,11 @@ const getMyAssignmentFn = backend.getMyAssignment.resources.lambda;
 const handleDropoutFn = backend.handleDropout.resources.lambda;
 const getRecipientWishlistFn = backend.getRecipientWishlist.resources.lambda;
 const sendNotificationsFn = backend.sendNotifications.resources.lambda;
+const listMembersFn = backend.listMembers.resources.lambda;
+const saveGiftNoteFn = backend.saveGiftNote.resources.lambda;
+const openGiftsFn = backend.openGifts.resources.lambda;
+const getMyGiftNoteFn = backend.getMyGiftNote.resources.lambda;
+const sendThankYouFn = backend.sendThankYou.resources.lambda;
 
 // Least-privilege DynamoDB grants per Lambda
 exchangeTable.grantReadWriteData(createExchangeFn);
@@ -101,18 +133,46 @@ wishlistTable.grantReadWriteData(handleDropoutFn);
 forbiddenPairTable.grantReadData(handleDropoutFn);
 auditLogTable.grantWriteData(handleDropoutFn);
 assignmentTable.grantReadWriteData(handleDropoutFn);
+giftNoteTable.grantReadWriteData(handleDropoutFn);
 
+exchangeTable.grantReadData(getRecipientWishlistFn);
 participantTable.grantReadWriteData(getRecipientWishlistFn);
 wishlistTable.grantReadWriteData(getRecipientWishlistFn);
-assignmentTable.grantReadData(getRecipientWishlistFn);
+assignmentTable.grantReadWriteData(getRecipientWishlistFn);
 giftQuestionTable.grantReadWriteData(getRecipientWishlistFn);
 
 exchangeTable.grantReadData(sendNotificationsFn);
 participantTable.grantReadData(sendNotificationsFn);
 
-// Allow runDraw & handleDropout to invoke sendNotifications asynchronously
+// New Lambdas least-privilege grants
+exchangeTable.grantReadWriteData(listMembersFn);
+participantTable.grantReadData(listMembersFn);
+auditLogTable.grantWriteData(listMembersFn);
+
+exchangeTable.grantReadData(saveGiftNoteFn);
+participantTable.grantReadWriteData(saveGiftNoteFn);
+assignmentTable.grantReadData(saveGiftNoteFn);
+giftNoteTable.grantReadWriteData(saveGiftNoteFn);
+
+exchangeTable.grantReadWriteData(openGiftsFn);
+participantTable.grantReadData(openGiftsFn);
+auditLogTable.grantWriteData(openGiftsFn);
+
+exchangeTable.grantReadData(getMyGiftNoteFn);
+participantTable.grantReadData(getMyGiftNoteFn);
+giftNoteTable.grantReadWriteData(getMyGiftNoteFn);
+
+exchangeTable.grantReadData(sendThankYouFn);
+participantTable.grantReadData(sendThankYouFn);
+assignmentTable.grantReadData(sendThankYouFn);
+giftNoteTable.grantReadWriteData(sendThankYouFn);
+giftQuestionTable.grantReadWriteData(sendThankYouFn);
+auditLogTable.grantWriteData(sendThankYouFn);
+
+// Allow runDraw, handleDropout, and openGifts to invoke sendNotifications asynchronously
 sendNotificationsFn.grantInvoke(runDrawFn);
 sendNotificationsFn.grantInvoke(handleDropoutFn);
+sendNotificationsFn.grantInvoke(openGiftsFn);
 
 // Allow sendNotifications to send transactional emails via Amazon SES
 sendNotificationsFn.addToRolePolicy(
@@ -131,6 +191,7 @@ const commonEnv = {
   AUDIT_LOG_TABLE_NAME: auditLogTable.tableName,
   GIFT_QUESTION_TABLE_NAME: giftQuestionTable.tableName,
   ASSIGNMENT_TABLE_NAME: assignmentTable.tableName,
+  GIFT_NOTE_TABLE_NAME: giftNoteTable.tableName,
 };
 
 for (const fnResource of [
@@ -141,6 +202,11 @@ for (const fnResource of [
   backend.handleDropout,
   backend.getRecipientWishlist,
   backend.sendNotifications,
+  backend.listMembers,
+  backend.saveGiftNote,
+  backend.openGifts,
+  backend.getMyGiftNote,
+  backend.sendThankYou,
 ]) {
   for (const [key, val] of Object.entries(commonEnv)) {
     fnResource.addEnvironment(key, val);
@@ -152,6 +218,7 @@ backend.handleDropout.addEnvironment(
   'SEND_NOTIFICATIONS_FN_NAME',
   sendNotificationsFn.functionName,
 );
+backend.openGifts.addEnvironment('SEND_NOTIFICATIONS_FN_NAME', sendNotificationsFn.functionName);
 backend.sendNotifications.addEnvironment(
   'SES_FROM_EMAIL',
   process.env.SES_FROM_EMAIL ?? 'noreply@example.com',
@@ -222,6 +289,11 @@ const wishlistIntegration = new HttpLambdaIntegration(
   getRecipientWishlistFn,
 );
 const notifyIntegration = new HttpLambdaIntegration('NotifyIntegration', sendNotificationsFn);
+const membersIntegration = new HttpLambdaIntegration('ListMembersIntegration', listMembersFn);
+const saveNoteIntegration = new HttpLambdaIntegration('SaveGiftNoteIntegration', saveGiftNoteFn);
+const openGiftsIntegration = new HttpLambdaIntegration('OpenGiftsIntegration', openGiftsFn);
+const getNoteIntegration = new HttpLambdaIntegration('GetGiftNoteIntegration', getMyGiftNoteFn);
+const thankYouIntegration = new HttpLambdaIntegration('SendThankYouIntegration', sendThankYouFn);
 
 httpApi.addRoutes({
   path: '/exchanges',
@@ -242,6 +314,16 @@ httpApi.addRoutes({
   path: '/exchanges/{exchangeId}/forbidden-pairs',
   methods: [apigwv2.HttpMethod.PUT],
   integration: createIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/members',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: membersIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/transfer-organizer',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: membersIntegration,
 });
 httpApi.addRoutes({
   path: '/exchanges/join',
@@ -269,6 +351,11 @@ httpApi.addRoutes({
   integration: wishlistIntegration,
 });
 httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/recipient-wishlist/bought',
+  methods: [apigwv2.HttpMethod.PUT],
+  integration: wishlistIntegration,
+});
+httpApi.addRoutes({
   path: '/exchanges/{exchangeId}/wishlist',
   methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT],
   integration: wishlistIntegration,
@@ -282,6 +369,31 @@ httpApi.addRoutes({
   path: '/exchanges/{exchangeId}/qa/answer',
   methods: [apigwv2.HttpMethod.POST],
   integration: wishlistIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/my-letter',
+  methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT],
+  integration: saveNoteIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/open-gifts',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: openGiftsIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/my-gift-note',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: getNoteIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/thank-you',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: thankYouIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/report',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: thankYouIntegration,
 });
 httpApi.addRoutes({
   path: '/exchanges/{exchangeId}/notify',

@@ -1,20 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import { ddb, GetCommand, PutCommand, QueryCommand, UpdateCommand } from '../shared/ddb';
-import { getAuthenticatedCaller, jsonResponse, parseJsonBody } from '../shared/security';
+import {
+  checkRateLimit,
+  getAuthenticatedCaller,
+  jsonResponse,
+  parseJsonBody,
+  sanitizePlainText,
+} from '../shared/security';
 import type {
   AssignmentRecord,
+  ExchangeRecord,
   GiftQuestionRecord,
   WishlistItem,
   WishlistRecord,
 } from '../shared/types';
 import {
+  boughtChecklistSchema,
   exchangeIdParamSchema,
   giftQuestionAnswerSchema,
   giftQuestionCreateSchema,
   wishlistUpdateSchema,
 } from '../shared/validation';
 
+const EXCHANGE_TABLE = process.env.EXCHANGE_TABLE_NAME!;
 const PARTICIPANT_TABLE = process.env.PARTICIPANT_TABLE_NAME!;
 const WISHLIST_TABLE = process.env.WISHLIST_TABLE_NAME!;
 const ASSIGNMENT_TABLE = process.env.ASSIGNMENT_TABLE_NAME!;
@@ -37,17 +46,21 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     return jsonResponse(403, { error: 'Not an active participant in this exchange' });
   }
 
-  // GET /exchanges/{exchangeId}/recipient-wishlist -> only caller's drawn recipient
+  // GET /exchanges/{exchangeId}/recipient-wishlist -> server looks up Assignment by caller JWT sub
   if (method === 'GET' && path.endsWith('/recipient-wishlist')) {
-    const assignRes = await ddb.send(
-      new GetCommand({
-        TableName: ASSIGNMENT_TABLE,
-        Key: { exchangeId, giverId: caller.userId },
-      }),
-    );
+    const [exRes, assignRes] = await Promise.all([
+      ddb.send(new GetCommand({ TableName: EXCHANGE_TABLE, Key: { id: exchangeId } })),
+      ddb.send(
+        new GetCommand({
+          TableName: ASSIGNMENT_TABLE,
+          Key: { exchangeId, giverId: caller.userId },
+        }),
+      ),
+    ]);
+    const exchange = exRes.Item as ExchangeRecord | undefined;
     const assignment = assignRes.Item as AssignmentRecord | undefined;
-    if (!assignment) {
-      return jsonResponse(409, { error: 'Draw has not been completed yet' });
+    if (!exchange || exchange.status === 'OPEN' || !assignment) {
+      return jsonResponse(403, { error: 'Forbidden: no drawn assignment found for your account' });
     }
 
     const wlRes = await ddb.send(
@@ -58,7 +71,13 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     );
 
     if (!wlRes.Item) {
-      return jsonResponse(200, { items: [], sizesAndAllergies: '', updatedAt: null });
+      return jsonResponse(200, {
+        items: [],
+        sizesAndAllergies: '',
+        updatedAt: null,
+        drawVersion: exchange.drawVersion,
+        boughtItemIds: assignment.boughtItemIds ?? [],
+      });
     }
 
     const raw = wlRes.Item as {
@@ -75,7 +94,35 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       items,
       sizesAndAllergies: raw.sizesAndAllergies ?? '',
       updatedAt: raw.updatedAt ?? null,
+      drawVersion: exchange.drawVersion,
+      boughtItemIds: assignment.boughtItemIds ?? [],
     });
+  }
+
+  // PUT /exchanges/{exchangeId}/recipient-wishlist/bought -> private checklist for giver only
+  if (method === 'PUT' && path.endsWith('/recipient-wishlist/bought')) {
+    const rawBody = parseJsonBody(event);
+    const bodyObj = typeof rawBody === 'object' && rawBody !== null ? rawBody : {};
+    const parsed = boughtChecklistSchema.safeParse({ ...bodyObj, exchangeId });
+    if (!parsed.success) return jsonResponse(400, { error: 'Invalid checklist payload' });
+
+    const assignRes = await ddb.send(
+      new GetCommand({
+        TableName: ASSIGNMENT_TABLE,
+        Key: { exchangeId, giverId: caller.userId },
+      }),
+    );
+    if (!assignRes.Item) return jsonResponse(403, { error: 'Forbidden' });
+
+    await ddb.send(
+      new UpdateCommand({
+        TableName: ASSIGNMENT_TABLE,
+        Key: { exchangeId, giverId: caller.userId },
+        UpdateExpression: 'SET boughtItemIds = :ids',
+        ExpressionAttributeValues: { ':ids': parsed.data.boughtItemIds },
+      }),
+    );
+    return jsonResponse(200, { saved: true, boughtItemIds: parsed.data.boughtItemIds });
   }
 
   // GET /exchanges/{exchangeId}/wishlist -> caller's own private wishlist
@@ -112,12 +159,18 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     }
 
     const now = new Date().toISOString();
+    const cleanItems = parsed.data.items.map((item) => ({
+      ...item,
+      title: sanitizePlainText(item.title),
+      note: item.note ? sanitizePlainText(item.note) : '',
+    }));
+
     const record: Omit<WishlistRecord, 'items'> & { itemsJson: string; owner: string } = {
       id: `${exchangeId}#${caller.userId}`,
       exchangeId,
       userId: caller.userId,
-      itemsJson: JSON.stringify(parsed.data.items),
-      sizesAndAllergies: parsed.data.sizesAndAllergies,
+      itemsJson: JSON.stringify(cleanItems),
+      sizesAndAllergies: sanitizePlainText(parsed.data.sizesAndAllergies),
       updatedAt: now,
       owner: caller.userId,
     };
@@ -129,7 +182,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
           TableName: PARTICIPANT_TABLE,
           Key: { id: `${exchangeId}#${caller.userId}` },
           UpdateExpression: 'SET wishlistReady = :ready',
-          ExpressionAttributeValues: { ':ready': parsed.data.items.length > 0 },
+          ExpressionAttributeValues: { ':ready': cleanItems.length > 0 },
         }),
       ),
     ]);
@@ -137,7 +190,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     return jsonResponse(200, { saved: true, updatedAt: now });
   }
 
-  // GET /exchanges/{exchangeId}/qa -> questions for my recipient (as Santa) + questions asked to me (as giftee)
+  // GET /exchanges/{exchangeId}/qa
   if (method === 'GET' && path.endsWith('/qa')) {
     const [assignRes, qRes] = await Promise.all([
       ddb.send(
@@ -166,6 +219,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
 
   // POST /exchanges/{exchangeId}/qa -> Santa asks their giftee an anonymous question
   if (method === 'POST' && path.endsWith('/qa')) {
+    if (!checkRateLimit(`qa:${caller.userId}`, 15, 60_000)) {
+      return jsonResponse(429, { error: 'Too many Q&A messages. Please wait a minute.' });
+    }
     const rawBody = parseJsonBody(event);
     const bodyObj = typeof rawBody === 'object' && rawBody !== null ? rawBody : {};
     const parsed = giftQuestionCreateSchema.safeParse({ ...bodyObj, exchangeId });
@@ -184,7 +240,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       id: randomUUID(),
       exchangeId,
       recipientId: assignment.receiverId,
-      questionText: parsed.data.questionText,
+      questionText: sanitizePlainText(parsed.data.questionText),
       createdAt: new Date().toISOString(),
     };
     await ddb.send(new PutCommand({ TableName: QUESTION_TABLE, Item: question }));
@@ -193,6 +249,9 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
 
   // POST /exchanges/{exchangeId}/qa/answer -> Giftee answers a question asked to them
   if (method === 'POST' && path.endsWith('/qa/answer')) {
+    if (!checkRateLimit(`qa-ans:${caller.userId}`, 15, 60_000)) {
+      return jsonResponse(429, { error: 'Too many replies. Please wait a minute.' });
+    }
     const rawBody = parseJsonBody(event);
     const bodyObj = typeof rawBody === 'object' && rawBody !== null ? rawBody : {};
     const parsed = giftQuestionAnswerSchema.safeParse({ ...bodyObj, exchangeId });
@@ -212,7 +271,10 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         TableName: QUESTION_TABLE,
         Key: { id: question.id },
         UpdateExpression: 'SET answerText = :ans, answeredAt = :ts',
-        ExpressionAttributeValues: { ':ans': parsed.data.answerText, ':ts': now },
+        ExpressionAttributeValues: {
+          ':ans': sanitizePlainText(parsed.data.answerText),
+          ':ts': now,
+        },
       }),
     );
     return jsonResponse(200, { answered: true, answeredAt: now });

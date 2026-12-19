@@ -111,8 +111,12 @@ export default function Dashboard() {
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <h2 className="font-display text-xl font-bold text-white">{ex.name}</h2>
-                      <Badge variant={ex.status === 'DRAWN' ? 'green' : 'gold'}>
-                        {ex.status === 'DRAWN' ? 'Drawn' : 'Open'}
+                      <Badge variant={ex.status !== 'OPEN' ? 'green' : 'gold'}>
+                        {ex.status === 'REVEAL_OPEN'
+                          ? 'Gifts Open'
+                          : ex.status === 'DRAWN'
+                            ? 'Drawn'
+                            : 'Open'}
                       </Badge>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-3 text-xs text-slate-300">
@@ -134,10 +138,11 @@ export default function Dashboard() {
                         My Wishlist
                       </Button>
                     </Link>
-                    {ex.status === 'DRAWN' && (
+                    {ex.status !== 'OPEN' && (
                       <Link to={`/exchange/${ex.id}/draw`}>
                         <Button size="sm" variant="gold">
-                          <Sparkles className="h-3.5 w-3.5" /> Unwrap My Match
+                          <Sparkles className="h-3.5 w-3.5" />{' '}
+                          {ex.status === 'REVEAL_OPEN' ? 'Open My Gift' : 'My Draw'}
                         </Button>
                       </Link>
                     )}

@@ -19,7 +19,7 @@ const PARTICIPANT_TABLE = process.env.PARTICIPANT_TABLE_NAME!;
 
 interface AsyncNotifyPayload {
   exchangeId: string;
-  type: 'INVITE_REMINDER' | 'DRAW_READY' | 'ASSIGNMENT_UPDATED';
+  type: 'INVITE_REMINDER' | 'DRAW_READY' | 'ASSIGNMENT_UPDATED' | 'GIFTS_OPENED';
   exchangeName?: string;
   recipientEmails?: string[];
 }
@@ -27,6 +27,11 @@ interface AsyncNotifyPayload {
 function buildEmailContent(payload: AsyncNotifyPayload): { subject: string; bodyText: string } {
   const name = payload.exchangeName ?? 'your Secret Santa exchange';
   switch (payload.type) {
+    case 'GIFTS_OPENED':
+      return {
+        subject: `Secret Santa, Sorted: Gifts are open for ${name}!`,
+        bodyText: `It is time! The host opened the gifts for "${name}". Open ${APP_BASE_URL}/exchange/${payload.exchangeId}/draw to unwrap your gift and read your Santa letter!`,
+      };
     case 'DRAW_READY':
       return {
         subject: `Secret Santa, Sorted: Your match for ${name} is ready!`,
