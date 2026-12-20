@@ -1,4 +1,4 @@
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type { GiftQuestionRecord, WishlistItem } from '../../amplify/functions/shared/types';
@@ -55,10 +55,15 @@ export default function Wishlist() {
     <div className="relative min-h-[calc(100vh-65px)] py-8">
       <SceneCanvas />
       <main className="mx-auto max-w-4xl space-y-6 px-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <Link to={`/exchange/${exchangeId}/admin`}>
             <Button variant="ghost">
               <ArrowLeft className="h-4 w-4" /> Back to Exchange
+            </Button>
+          </Link>
+          <Link to={`/exchange/${exchangeId}/admin`}>
+            <Button variant="gold">
+              Next: Group &amp; Draw <ArrowRight className="h-4 w-4" />
             </Button>
           </Link>
         </div>

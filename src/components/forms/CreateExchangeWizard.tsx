@@ -1,6 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   Copy,
   Gift,
@@ -497,6 +498,14 @@ export function CreateExchangeWizard({
                 <div className="flex items-center gap-1.5 text-xs text-slate-300">
                   <Link2 className="h-3.5 w-3.5" />
                   <span className="truncate">{inviteUrl}</span>
+                </div>
+                <div className="pt-2">
+                  <a
+                    href={`/exchange/${encodeURIComponent(createdExchange.id)}/wishlist`}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c4228]"
+                  >
+                    Continue to Step 1: Private Wishlist <ArrowRight className="h-3.5 w-3.5" />
+                  </a>
                 </div>
               </div>
             )}

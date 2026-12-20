@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { BrowserRouter, useLocation } from 'react-router-dom';
 import { ElfTour } from './components/layout/ElfTour';
 import { ErrorBoundary } from './components/layout/ErrorBoundary';
+import { ExchangeJourneyBar, ExchangeStepFooter } from './components/layout/ExchangeJourneyBar';
 import { Navbar } from './components/layout/Navbar';
 import { Toaster } from './components/ui/toast';
 import { configureAmplifyClient } from './lib/amplifyClient';
@@ -17,7 +18,9 @@ function AppShell() {
   return (
     <div className="min-h-screen">
       {!isLanding && <Navbar />}
+      {!isLanding && <ExchangeJourneyBar />}
       <AppRoutes />
+      {!isLanding && <ExchangeStepFooter />}
       <ElfTour />
       <Toaster />
     </div>
