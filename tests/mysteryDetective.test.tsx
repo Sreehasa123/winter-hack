@@ -202,6 +202,7 @@ describe('Mystery Identity Detective', () => {
       city: 'Mumbai',
       status: 'ACTIVE',
       wishlistReady: true,
+      letterWritten: false,
       ribbonColor: '#0F5132',
       joinedAt: new Date().toISOString(),
     };

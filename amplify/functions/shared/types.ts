@@ -1,6 +1,9 @@
-export type ExchangeStatus = 'OPEN' | 'DRAWN' | 'CLOSED';
-export type ParticipantStatus = 'ACTIVE' | 'DROPPED';
+export type ExchangeStatus = 'OPEN' | 'DRAWN' | 'REVEAL_OPEN' | 'CLOSED';
+export type ParticipantStatus = 'INVITED' | 'JOINED' | 'ACTIVE' | 'DROPPED';
 export type RepairStrategy = 'DIRECT' | 'SWAP_CHAIN' | 'FULL_REDRAW';
+export type LetterSignaturePolicy = 'GIVER_CHOICE' | 'ALWAYS_ANONYMOUS' | 'ALWAYS_REVEAL';
+export type SignatureMode = 'ANONYMOUS' | 'REVEAL';
+export type GiftNoteStatus = 'DRAFT' | 'READY' | 'DELIVERED';
 
 export interface ExchangeRecord {
   id: string;
@@ -13,6 +16,8 @@ export interface ExchangeRecord {
   status: ExchangeStatus;
   drawVersion: number;
   singleCycleMode: boolean;
+  letterSignaturePolicy: LetterSignaturePolicy;
+  revealOpenAt?: string;
   createdAt: string;
 }
 
@@ -25,8 +30,23 @@ export interface ParticipantRecord {
   city: string;
   status: ParticipantStatus;
   wishlistReady: boolean;
+  letterWritten: boolean;
   ribbonColor: string;
   joinedAt: string;
+}
+
+export interface MemberRosterView {
+  id: string;
+  exchangeId: string;
+  userId: string;
+  displayName: string;
+  city: string;
+  status: ParticipantStatus;
+  wishlistReady: boolean;
+  letterWritten: boolean;
+  ribbonColor: string;
+  joinedAt: string;
+  email?: string;
 }
 
 export interface WishlistItem {
@@ -60,7 +80,26 @@ export interface AssignmentRecord {
   giverId: string;
   receiverId: string;
   drawVersion: number;
+  boughtItemIds?: string[];
   updatedAt: string;
+}
+
+export interface GiftNoteRecord {
+  exchangeId: string;
+  giverId: string;
+  receiverId: string;
+  body: string;
+  signatureMode: SignatureMode;
+  giftDescription?: string;
+  status: GiftNoteStatus;
+  thankYouText?: string;
+  thankYouAt?: string;
+  needsReaddressing?: boolean;
+  reportedAt?: string;
+  reportReason?: string;
+  createdAt: string;
+  updatedAt: string;
+  openedAt?: string;
 }
 
 export interface AuditLogRecord {
@@ -74,7 +113,9 @@ export interface AuditLogRecord {
     | 'PARTICIPANT_REMOVED_PRE_DRAW'
     | 'ORGANIZER_TRANSFERRED'
     | 'MYSTERY_CONFIG_UPDATED'
-    | 'MYSTERY_RESET';
+    | 'MYSTERY_RESET'
+    | 'GIFTS_OPENED'
+    | 'MESSAGE_REPORTED';
   details: string;
   timestamp: string;
 }
@@ -85,6 +126,7 @@ export interface GiftQuestionRecord {
   recipientId: string;
   questionText: string;
   answerText?: string;
+  reportedAt?: string;
   createdAt: string;
   answeredAt?: string;
 }

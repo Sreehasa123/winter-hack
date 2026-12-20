@@ -102,9 +102,11 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         exchangeId: p.exchangeId,
         userId: p.userId,
         displayName: p.displayName,
+        email: isOrganizer ? p.email : undefined,
         city: p.city,
         status: p.status,
-        wishlistReady: p.wishlistReady,
+        wishlistReady: Boolean(p.wishlistReady),
+        letterWritten: isOrganizer ? Boolean(p.letterWritten) : false,
         ribbonColor: p.ribbonColor,
         joinedAt: p.joinedAt,
       })),
@@ -138,6 +140,8 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       status: 'OPEN',
       drawVersion: 0,
       singleCycleMode: parsed.data.singleCycleMode,
+      letterSignaturePolicy: parsed.data.letterSignaturePolicy,
+      revealOpenAt: parsed.data.revealOpenAt,
       createdAt: now,
     };
 
@@ -150,6 +154,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       city: parsed.data.city,
       status: 'ACTIVE',
       wishlistReady: false,
+      letterWritten: false,
       ribbonColor: pickRibbonColor(0),
       joinedAt: now,
     };

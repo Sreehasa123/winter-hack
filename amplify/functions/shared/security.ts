@@ -2,6 +2,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { Metrics, MetricUnit } from '@aws-lambda-powertools/metrics';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { cryptoRandomInt } from './drawAlgorithm';
+export { sanitizePlainText } from './sanitize';
 
 export const logger = new Logger({ serviceName: 'secret-santa-sorted' });
 export const metrics = new Metrics({

@@ -1,5 +1,10 @@
 import '@testing-library/jest-dom/vitest';
 import { webcrypto } from 'node:crypto';
+import { vi } from 'vitest';
+
+vi.mock('canvas-confetti', () => ({
+  default: vi.fn(),
+}));
 
 if (!globalThis.crypto?.getRandomValues) {
   Object.defineProperty(globalThis, 'crypto', {

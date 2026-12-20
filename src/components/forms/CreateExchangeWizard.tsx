@@ -30,6 +30,9 @@ const wizardSchema = z.object({
   budgetAmount: z.coerce.number().positive('Budget must be greater than 0').max(100000),
   currency: z.enum(['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD']),
   singleCycleMode: z.boolean().default(true),
+  letterSignaturePolicy: z
+    .enum(['GIVER_CHOICE', 'ALWAYS_ANONYMOUS', 'ALWAYS_REVEAL'])
+    .default('GIVER_CHOICE'),
 });
 
 type WizardValues = z.infer<typeof wizardSchema>;
@@ -219,6 +222,7 @@ export function CreateExchangeWizard({
       budgetAmount: 35,
       currency: 'USD',
       singleCycleMode: true,
+      letterSignaturePolicy: 'GIVER_CHOICE',
     },
   });
 
@@ -409,6 +413,21 @@ export function CreateExchangeWizard({
                 checked={form.watch('singleCycleMode')}
                 onCheckedChange={(checked) => form.setValue('singleCycleMode', checked)}
               />
+            </div>
+
+            <div>
+              <label htmlFor="sig-policy" className="mb-1 block text-xs font-medium text-slate-200">
+                Santa Letter Signature Policy
+              </label>
+              <select
+                id="sig-policy"
+                {...form.register('letterSignaturePolicy')}
+                className="h-10 w-full rounded-xl border border-white/20 bg-slate-950/60 px-3 text-sm text-slate-100"
+              >
+                <option value="GIVER_CHOICE">Giver chooses (anonymous or reveal)</option>
+                <option value="ALWAYS_ANONYMOUS">Always anonymous</option>
+                <option value="ALWAYS_REVEAL">Always reveal giver name when opened</option>
+              </select>
             </div>
           </div>
         )}

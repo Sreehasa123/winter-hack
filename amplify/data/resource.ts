@@ -2,9 +2,9 @@ import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
 
 /**
  * Amplify Data schema backed by Amazon DynamoDB.
- * Note: Assignment records are intentionally NOT declared here so no AppSync/client
- * endpoint can ever query who drew whom. Assignments live in an isolated KMS-encrypted
- * DynamoDB table in backend.ts accessible only by scoped Lambda IAM roles.
+ * Note: Assignment and GiftNote records are intentionally NOT declared here so no
+ * AppSync/client endpoint can ever query pairings or Santa letters directly.
+ * Both live in isolated KMS-encrypted DynamoDB tables in backend.ts.
  */
 const schema = a.schema({
   Exchange: a
@@ -16,9 +16,11 @@ const schema = a.schema({
       currency: a.string().required(),
       exchangeDate: a.string().required(),
       inviteCode: a.string().required(),
-      status: a.enum(['OPEN', 'DRAWN', 'CLOSED']),
+      status: a.enum(['OPEN', 'DRAWN', 'REVEAL_OPEN', 'CLOSED']),
       drawVersion: a.integer().required(),
       singleCycleMode: a.boolean().default(false),
+      letterSignaturePolicy: a.enum(['GIVER_CHOICE', 'ALWAYS_ANONYMOUS', 'ALWAYS_REVEAL']),
+      revealOpenAt: a.string(),
       createdAt: a.string().required(),
     })
     .secondaryIndexes((index) => [
@@ -35,8 +37,9 @@ const schema = a.schema({
       displayName: a.string().required(),
       email: a.string().required(),
       city: a.string().required(),
-      status: a.enum(['ACTIVE', 'DROPPED']),
+      status: a.enum(['INVITED', 'JOINED', 'ACTIVE', 'DROPPED']),
       wishlistReady: a.boolean().default(false),
+      letterWritten: a.boolean().default(false),
       ribbonColor: a.string().required(),
       joinedAt: a.string().required(),
     })
@@ -87,6 +90,7 @@ const schema = a.schema({
       recipientId: a.string().required(),
       questionText: a.string().required(),
       answerText: a.string(),
+      reportedAt: a.string(),
       createdAt: a.string().required(),
       answeredAt: a.string(),
     })

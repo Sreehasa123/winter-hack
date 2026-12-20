@@ -1,21 +1,28 @@
 import {
   ArrowLeft,
   Calendar,
+  CheckSquare,
   ExternalLink,
   Gift,
   Heart,
   Lock,
   MapPin,
+  MessageCircleQuestion,
+  ScrollText,
   Search,
   Sparkles,
+  Square,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type {
+  ExchangeRecord,
   GiftQuestionRecord,
   MysteryParticipantState,
   RecipientMemoryGiftSummary,
 } from '../../amplify/functions/shared/types';
+import { MyGiftRevealPanel } from '../components/exchange/MyGiftRevealPanel';
+import { SantaLetterEditor } from '../components/exchange/SantaLetterEditor';
 import { AnonymousQaPanel } from '../components/forms/AnonymousQaPanel';
 import { MemoryGiftCard } from '../components/memories/MemoryGiftCard';
 import { SceneCanvas } from '../components/three/SceneCanvas';
@@ -25,39 +32,70 @@ import { Card, CardDescription, CardHeader, CardTitle } from '../components/ui/c
 import { Skeleton } from '../components/ui/skeleton';
 import { useCountdown } from '../hooks/useCountdown';
 import { api } from '../lib/api';
-import type { MyAssignmentResponse, WishlistPayload } from '../lib/mockEngine';
+import type {
+  IncomingGiftNoteResponse,
+  MyAssignmentResponse,
+  MyLetterResponse,
+  WishlistPayload,
+} from '../lib/mockEngine';
 import { formatBudget, formatDateShort } from '../lib/utils';
 import { useAppStore } from '../store/useAppStore';
+
+type MyDrawTab = 'wishlist' | 'letter' | 'qa' | 'gift';
 
 export default function MyDraw() {
   const { exchangeId = '' } = useParams();
   const user = useAppStore((s) => s.user);
   const addToast = useAppStore((s) => s.addToast);
 
+  const [activeTab, setActiveTab] = useState<MyDrawTab>('wishlist');
   const [loading, setLoading] = useState(true);
+  const [exchange, setExchange] = useState<ExchangeRecord | null>(null);
   const [assignment, setAssignment] = useState<MyAssignmentResponse | null>(null);
   const [mysteryState, setMysteryState] = useState<MysteryParticipantState | null>(null);
   const [memorySummary, setMemorySummary] = useState<RecipientMemoryGiftSummary | null>(null);
   const [wishlist, setWishlist] = useState<WishlistPayload | null>(null);
+  const [boughtItemIds, setBoughtItemIds] = useState<string[]>([]);
+  const [wishlistUpdatedBadge, setWishlistUpdatedBadge] = useState(false);
+  const [myLetter, setMyLetter] = useState<MyLetterResponse | null>(null);
+  const [incomingNote, setIncomingNote] = useState<IncomingGiftNoteResponse | null>(null);
   const [forMyGiftee, setForMyGiftee] = useState<GiftQuestionRecord[]>([]);
   const [askedToMe, setAskedToMe] = useState<GiftQuestionRecord[]>([]);
+  const knownDrawVersionRef = useRef<number | null>(null);
+  const knownWishlistUpdatedRef = useRef<string | null>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [assign, wl, qa, ms, memSum] = await Promise.all([
+      const [detail, assign, wl, qa, letter, ms, memSum] = await Promise.all([
+        api.getExchangeDetail(exchangeId),
         api.getMyAssignment(exchangeId),
         api.getRecipientWishlist(exchangeId),
         api.getQa(exchangeId),
+        api.getMyLetter(exchangeId),
         api.getMysteryState(exchangeId).catch(() => null),
         api.getRecipientMemoryGiftSummary(exchangeId).catch(() => null),
       ]);
+
+      setExchange(detail.exchange);
       setAssignment(assign);
       setWishlist(wl);
+      setBoughtItemIds(wl.boughtItemIds ?? []);
       setForMyGiftee(qa.forMyGiftee);
       setAskedToMe(qa.askedToMe);
+      setMyLetter(letter);
       setMysteryState(ms);
       setMemorySummary(memSum);
+
+      knownDrawVersionRef.current = assign.drawVersion;
+      if (
+        wl.updatedAt &&
+        knownWishlistUpdatedRef.current &&
+        wl.updatedAt !== knownWishlistUpdatedRef.current
+      ) {
+        setWishlistUpdatedBadge(true);
+      }
+      knownWishlistUpdatedRef.current = wl.updatedAt;
     } catch (err) {
       addToast({
         title: 'Match not ready',
@@ -67,16 +105,64 @@ export default function MyDraw() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [addToast, exchangeId]);
 
   useEffect(() => {
+    setIncomingNote(null);
+    setWishlistUpdatedBadge(false);
     if (exchangeId) void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exchangeId, user?.userId]);
+  }, [exchangeId, user?.userId, load]);
+
+  // Poll every 12s to catch repaired draws (drawVersion bumps) or recipient wishlist updates
+  useEffect(() => {
+    if (!exchangeId || !assignment) return;
+    const timer = window.setInterval(() => {
+      void Promise.all([api.getMyAssignment(exchangeId), api.getRecipientWishlist(exchangeId)])
+        .then(([nextAssign, nextWl]) => {
+          if (
+            knownDrawVersionRef.current !== null &&
+            nextAssign.drawVersion !== knownDrawVersionRef.current
+          ) {
+            addToast({
+              title: 'Your match was updated after a group change!',
+              variant: 'success',
+            });
+            void load();
+          } else if (
+            nextWl.updatedAt &&
+            knownWishlistUpdatedRef.current &&
+            nextWl.updatedAt !== knownWishlistUpdatedRef.current
+          ) {
+            setWishlist(nextWl);
+            setWishlistUpdatedBadge(true);
+            knownWishlistUpdatedRef.current = nextWl.updatedAt;
+          }
+        })
+        .catch(() => undefined);
+    }, 12_000);
+    return () => window.clearInterval(timer);
+  }, [addToast, assignment, exchangeId, load]);
 
   const countdown = useCountdown(assignment?.exchangeDate ?? '');
   const gifteeIdentityUnlocked = Boolean(
     mysteryState ? !mysteryState.enabled || mysteryState.revealAuthorized : false,
+  );
+
+  const toggleBought = async (itemId: string) => {
+    const next = boughtItemIds.includes(itemId)
+      ? boughtItemIds.filter((id) => id !== itemId)
+      : [...boughtItemIds, itemId];
+    setBoughtItemIds(next);
+    await api.saveBoughtChecklist(exchangeId, next);
+  };
+
+  const revealOpen = Boolean(
+    exchange &&
+    (exchange.status === 'REVEAL_OPEN' ||
+      exchange.status === 'CLOSED' ||
+      (exchange.status === 'DRAWN' &&
+        exchange.revealOpenAt &&
+        Date.now() >= Date.parse(exchange.revealOpenAt))),
   );
 
   return (
@@ -91,6 +177,11 @@ export default function MyDraw() {
             </Button>
           </Link>
           <div className="flex flex-wrap gap-2">
+            <Link to={`/exchange/${exchangeId}/delivery`}>
+              <Button size="sm" variant="outline">
+                Delivery Tracker
+              </Button>
+            </Link>
             <Link to={`/exchange/${exchangeId}/memory-wall`}>
               <Button size="sm" variant="outline">
                 Memory Wall
@@ -179,97 +270,223 @@ export default function MyDraw() {
                   </div>
                 </Card>
 
-                <Card>
-                  <CardHeader>
-                    <CardTitle>
-                      {gifteeIdentityUnlocked
-                        ? `${assignment.recipient.displayName}'s Private Wishlist`
-                        : "Your Secret Giftee's Private Wishlist"}
-                    </CardTitle>
-                    <CardDescription>
-                      {wishlist?.sizesAndAllergies
-                        ? `Sizes & Allergies: ${wishlist.sizesAndAllergies}`
-                        : 'No sizing or allergy notes added.'}
-                    </CardDescription>
-                  </CardHeader>
+                {/* 4 Accessible Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="My Draw sections"
+                  className="flex flex-wrap gap-2 rounded-2xl border border-white/15 bg-[#0B1B3A]/75 p-2"
+                >
+                  {(
+                    [
+                      { id: 'wishlist', label: 'Giftee & Wishlist', icon: Gift },
+                      { id: 'letter', label: 'Write Letter', icon: ScrollText },
+                      { id: 'qa', label: 'Q&A', icon: MessageCircleQuestion },
+                      {
+                        id: 'gift',
+                        label: revealOpen ? 'My Gift (Open!)' : 'My Gift (Locked)',
+                        icon: Sparkles,
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const selected = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        role="tab"
+                        aria-selected={selected}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                          selected
+                            ? 'bg-[#B3202A] text-white shadow'
+                            : 'text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 text-[#F5C542]" />
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
-                  {!wishlist || wishlist.items.length === 0 ? (
-                    <p className="text-sm text-slate-300">
-                      Your giftee hasn&apos;t added specific items yet — ask them an anonymous
-                      question below!
-                    </p>
-                  ) : (
-                    <ul className="space-y-3">
-                      {wishlist.items.map((item, idx) => (
-                        <li
-                          key={item.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/15 bg-white/5 px-4 py-3"
-                        >
-                          <div>
-                            <div className="font-medium text-white">
-                              #{idx + 1} {item.title}
-                            </div>
-                            {item.note && <div className="text-xs text-slate-300">{item.note}</div>}
-                          </div>
-                          {item.url && (
-                            <a
-                              href={item.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#0F5132] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c4228]"
-                            >
-                              View Idea <ExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Card>
-
-                {memorySummary?.available && memorySummary.suggestions.length > 0 && (
-                  <Card className="border-rose-300/30">
+                {activeTab === 'wishlist' && (
+                  <Card>
                     <CardHeader>
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <CardTitle className="flex items-center gap-2">
-                          <Heart className="h-5 w-5 text-rose-300" />
-                          Memory-Inspired Gift Suggestions
+                        <CardTitle>
+                          {gifteeIdentityUnlocked
+                            ? `${assignment.recipient.displayName}'s Wishlist`
+                            : "Your Secret Giftee's Private Wishlist"}
                         </CardTitle>
-                        {memorySummary.modelLabel && (
-                          <Badge variant={memorySummary.source === 'gemini_ai' ? 'green' : 'gold'}>
-                            {memorySummary.modelLabel}
-                          </Badge>
-                        )}
+                        <div className="flex gap-2">
+                          {wishlistUpdatedBadge && <Badge variant="gold">Wishlist updated</Badge>}
+                          <Badge variant="muted">Private checklist (only you see marks)</Badge>
+                        </div>
                       </div>
                       <CardDescription>
-                        Approved personalized gift ideas generated from your giftee&apos;s shared
-                        themes ({memorySummary.extractedThemes.join(', ')}). Private stories stay
-                        hidden.
+                        {wishlist?.sizesAndAllergies
+                          ? `Sizes & Allergies: ${wishlist.sizesAndAllergies}`
+                          : 'No sizing or allergy notes added.'}
                       </CardDescription>
                     </CardHeader>
-                    <div className="grid gap-4 md:grid-cols-3">
-                      {memorySummary.suggestions.map((s, idx) => (
-                        <MemoryGiftCard key={s.id} suggestion={s} index={idx} />
-                      ))}
-                    </div>
+
+                    {!wishlist || wishlist.items.length === 0 ? (
+                      <p className="text-sm text-slate-300">
+                        Your giftee hasn&apos;t added specific items yet — ask them an anonymous
+                        question in the Q&A tab!
+                      </p>
+                    ) : (
+                      <ul className="space-y-3">
+                        {wishlist.items.map((item, idx) => {
+                          const bought = boughtItemIds.includes(item.id);
+                          return (
+                            <li
+                              key={item.id}
+                              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 transition ${
+                                bought
+                                  ? 'border-emerald-400/40 bg-emerald-500/10'
+                                  : 'border-white/15 bg-white/5'
+                              }`}
+                            >
+                              <div className="flex items-start gap-3">
+                                <button
+                                  type="button"
+                                  aria-label={`Mark ${item.title} as bought`}
+                                  onClick={() => toggleBought(item.id)}
+                                  className="mt-0.5 text-amber-300 hover:text-white"
+                                >
+                                  {bought ? (
+                                    <CheckSquare className="h-5 w-5 text-emerald-300" />
+                                  ) : (
+                                    <Square className="h-5 w-5" />
+                                  )}
+                                </button>
+                                <div>
+                                  <div
+                                    className={`font-medium ${bought ? 'text-emerald-200 line-through' : 'text-white'}`}
+                                  >
+                                    #{idx + 1} {item.title}
+                                  </div>
+                                  {item.note && (
+                                    <div className="text-xs text-slate-300">{item.note}</div>
+                                  )}
+                                </div>
+                              </div>
+                              {item.url && (
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#0F5132] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c4228]"
+                                >
+                                  View Idea <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </Card>
                 )}
 
-                <AnonymousQaPanel
-                  forMyGiftee={forMyGiftee}
-                  askedToMe={askedToMe}
-                  drawCompleted
-                  onAskQuestion={async (text) => {
-                    await api.askAnonymousQuestion(exchangeId, text);
-                    addToast({ title: 'Anonymous question sent!', variant: 'success' });
-                    await load();
-                  }}
-                  onAnswerQuestion={async (qId, ans) => {
-                    await api.answerQuestion(exchangeId, qId, ans);
-                    await load();
-                  }}
-                />
-          </div>
+                {activeTab === 'wishlist' &&
+                  memorySummary?.available &&
+                  memorySummary.suggestions.length > 0 && (
+                    <Card className="border-rose-300/30">
+                      <CardHeader>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <CardTitle className="flex items-center gap-2">
+                            <Heart className="h-5 w-5 text-rose-300" />
+                            Memory-Inspired Gift Suggestions
+                          </CardTitle>
+                          {memorySummary.modelLabel && (
+                            <Badge variant={memorySummary.source === 'gemini_ai' ? 'green' : 'gold'}>
+                              {memorySummary.modelLabel}
+                            </Badge>
+                          )}
+                        </div>
+                        <CardDescription>
+                          Approved personalized gift ideas generated from your giftee&apos;s shared
+                          themes ({memorySummary.extractedThemes.join(', ')}). Private stories stay
+                          hidden.
+                        </CardDescription>
+                      </CardHeader>
+                      <div className="grid gap-4 md:grid-cols-3">
+                        {memorySummary.suggestions.map((s, idx) => (
+                          <MemoryGiftCard key={s.id} suggestion={s} index={idx} />
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+
+                {activeTab === 'letter' && myLetter && (
+                  <SantaLetterEditor
+                    recipientName={
+                      gifteeIdentityUnlocked ? assignment.recipient.displayName : 'Your Secret Giftee'
+                    }
+                    senderDisplayName={user?.displayName ?? 'Your Friend'}
+                    initialBody={myLetter.note?.body ?? ''}
+                    initialDescription={myLetter.note?.giftDescription ?? ''}
+                    initialSignature={myLetter.note?.signatureMode ?? 'ANONYMOUS'}
+                    signaturePolicy={myLetter.letterSignaturePolicy}
+                    locked={myLetter.locked}
+                    needsReaddressing={myLetter.note?.needsReaddressing}
+                    thankYouText={myLetter.note?.thankYouText}
+                    onSave={async (payload) => {
+                      await api.saveMyLetter(exchangeId, payload);
+                      const refreshed = await api.getMyLetter(exchangeId);
+                      setMyLetter(refreshed);
+                    }}
+                  />
+                )}
+
+                {activeTab === 'qa' && (
+                  <AnonymousQaPanel
+                    forMyGiftee={forMyGiftee}
+                    askedToMe={askedToMe}
+                    drawCompleted
+                    onAskQuestion={async (text) => {
+                      await api.askAnonymousQuestion(exchangeId, text);
+                      addToast({ title: 'Anonymous question sent!', variant: 'success' });
+                      await load();
+                    }}
+                    onAnswerQuestion={async (qId, ans) => {
+                      await api.answerQuestion(exchangeId, qId, ans);
+                      await load();
+                    }}
+                    onReportQuestion={async (qId) => {
+                      await api.reportMessage(exchangeId, 'QUESTION', qId);
+                      addToast({ title: 'Message reported to organizer', variant: 'success' });
+                      await load();
+                    }}
+                  />
+                )}
+
+                {activeTab === 'gift' && (
+                  <MyGiftRevealPanel
+                    revealOpen={revealOpen}
+                    exchangeDate={assignment.exchangeDate}
+                    revealOpenAt={exchange?.revealOpenAt}
+                    note={incomingNote}
+                    onLoadNote={async () => {
+                      const fetched = await api.getMyGiftNote(exchangeId);
+                      setIncomingNote(fetched);
+                    }}
+                    onSendThankYou={async (text) => {
+                      await api.sendThankYou(exchangeId, text);
+                      const fetched = await api.getMyGiftNote(exchangeId);
+                      setIncomingNote(fetched);
+                      addToast({ title: 'Thank-you note delivered!', variant: 'success' });
+                    }}
+                    onReportNote={async (reason) => {
+                      await api.reportMessage(exchangeId, 'GIFT_NOTE', exchangeId, reason);
+                      addToast({ title: 'Letter reported to organizer', variant: 'success' });
+                    }}
+                  />
+                )}
+              </div>
         )}
       </main>
     </div>

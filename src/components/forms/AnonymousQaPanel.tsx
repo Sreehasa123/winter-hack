@@ -1,4 +1,4 @@
-import { MessageCircleQuestion, Send } from 'lucide-react';
+import { Flag, MessageCircleQuestion, Send } from 'lucide-react';
 import { useState } from 'react';
 import type { GiftQuestionRecord } from '../../../amplify/functions/shared/types';
 import { Button } from '../ui/button';
@@ -11,6 +11,7 @@ interface AnonymousQaPanelProps {
   drawCompleted: boolean;
   onAskQuestion: (questionText: string) => Promise<void>;
   onAnswerQuestion: (questionId: string, answerText: string) => Promise<void>;
+  onReportQuestion?: (questionId: string) => Promise<void>;
 }
 
 export function AnonymousQaPanel({
@@ -19,6 +20,7 @@ export function AnonymousQaPanel({
   drawCompleted,
   onAskQuestion,
   onAnswerQuestion,
+  onReportQuestion,
 }: AnonymousQaPanelProps) {
   const [newQuestion, setNewQuestion] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -105,7 +107,25 @@ export function AnonymousQaPanel({
           <ul className="space-y-3">
             {askedToMe.map((q) => (
               <li key={q.id} className="rounded-xl border border-white/10 bg-white/5 p-3 text-sm">
-                <div className="font-medium text-white">{q.questionText}</div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-medium text-white">{q.questionText}</div>
+                  {onReportQuestion && !q.reportedAt && (
+                    <button
+                      type="button"
+                      title="Report this message"
+                      aria-label="Report this message"
+                      onClick={() => onReportQuestion(q.id)}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/20"
+                    >
+                      <Flag className="h-3 w-3" /> Report
+                    </button>
+                  )}
+                </div>
+                {q.reportedAt && (
+                  <div className="mt-1 text-[11px] text-amber-300">
+                    Reported to organizer (sender identity remains hidden).
+                  </div>
+                )}
                 {q.answerText ? (
                   <div className="mt-1.5 text-xs text-emerald-300">Your reply: {q.answerText}</div>
                 ) : (

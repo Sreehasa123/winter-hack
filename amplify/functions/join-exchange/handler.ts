@@ -77,6 +77,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     city: parsed.data.city,
     status: 'ACTIVE',
     wishlistReady: false,
+    letterWritten: false,
     ribbonColor: pickRibbonColor((currentParticipants.Items ?? []).length),
     joinedAt: now,
   };

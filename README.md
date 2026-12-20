@@ -1,6 +1,6 @@
 # Secret Santa, Sorted
 
-Run a cross-city Christmas gift exchange with off-limits pairs, private wishlists, a snowy interactive 3D village, and **zero-leak late dropout repair** — built on **AWS Amplify Gen 2**, **Amazon Cognito**, **AWS Lambda**, **Amazon DynamoDB**, **Amazon SES**, and **Amazon CloudWatch**.
+Run a cross-city Christmas gift exchange with off-limits pairs, private wishlists, a snowy interactive 3D village, **Santa letters delivered on gift-open day**, and **zero-leak late dropout repair** — built on **AWS Amplify Gen 2**, **Amazon Cognito**, **AWS Lambda**, **Amazon DynamoDB**, **Amazon SES**, and **Amazon CloudWatch**.
 
 ## Architecture
 
@@ -9,14 +9,22 @@ flowchart LR
   Browser["React 18 + Three.js / R3F"] -->|HTTPS| Amplify["AWS Amplify Hosting"]
   Browser -->|Email Auth / JWT| Cognito["Amazon Cognito"]
   Browser -->|Bearer JWT| HttpApi["API Gateway HTTP API"]
-  HttpApi --> Lambdas["7 TypeScript AWS Lambdas"]
+  HttpApi --> Lambdas["12 TypeScript AWS Lambdas"]
   Lambdas --> DataDDB["DynamoDB (Amplify Data)"]
-  Lambdas --> AssignDDB["DynamoDB Assignment Table (KMS, No Client Access)"]
+  Lambdas --> SecretDDB["DynamoDB Assignment & GiftNote Tables (KMS, Lambda-Only)"]
   Lambdas --> SES["Amazon SES (+ Sandbox Log Fallback)"]
   Lambdas --> CW["CloudWatch Logs & Powertools Metrics"]
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DRAW_ALGORITHM.md](docs/DRAW_ALGORITHM.md), and [docs/SECURITY.md](docs/SECURITY.md) for deep dives.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DRAW_ALGORITHM.md](docs/DRAW_ALGORITHM.md), [docs/GIFT_NOTES.md](docs/GIFT_NOTES.md), and [docs/SECURITY.md](docs/SECURITY.md).
+
+## Key Features
+
+- **Cinematic 3D Opening & Scroll Story:** Sleigh & reindeer arrival, gift-pour physics, floating village gifts, and interactive Smart Draw demo (with Lite mode & `prefers-reduced-motion` support).
+- **Live Group Members Panel (`list-members`):** Host sees live join counts, member statuses, emails, wishlist-done, and letter-written (`yes/no`) flags without ever seeing pairings. Participants see a read-only roster without emails.
+- **Giftee Wishlist & Private Checklist (`get-recipient-wishlist`):** Only the assigned Secret Santa can view their giftee's wishlist, check off `"Mark as bought"` privately, and see live wishlist/draw updates.
+- **Santa Letters (`save-gift-note`, `open-gifts`, `get-my-gift-note`, `send-thank-you`):** Givers write parchment letters (with templates, emojis, and anonymous/revealed signature choice) unlocked only when the host presses **Open the Gifts**, plus in-app thank-you replies and abuse reporting.
+- **Zero-Leak Dropout Repair (`handle-dropout`):** Minimally updates affected assignments, clears affected givers' draft letters, and deletes dropped recipients' notes without ever exposing pairs.
 
 ## Prerequisites
 
@@ -26,20 +34,18 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DRAW_ALGORITHM.md](docs/
 
 ## Quick Start (Local Mock / Demo Mode — No AWS Needed)
 
-Run the full UI, 3D snowy village, sound effects, and real draw/repair algorithms locally:
-
 ```bash
 npm install
 npm run dev:mock
 ```
 
-Open `http://localhost:5173`. Use the **"View as"** switcher in the top navbar to test Organizer, Multi-City Friends, Draw Animation, 3D Match Reveal, and Late Dropout Repair!
+Open `http://localhost:5173`. Use the **"View as"** switcher in the top navbar on app pages to test Host (`Alex Rivera`) and Participants (`Priya`, `Liam`, `Maya`, `Sam`), run the draw, write a Santa letter, press **Open the Gifts**, unwrap the parchment letter, and test late dropout repair!
 
 ## Running with Live AWS Amplify Gen 2 Sandbox
 
 1. Configure your non-root AWS CLI profile (e.g. `aws login --profile secret-santa-dev`).
 2. Copy `.env.example` to `.env` if setting `SES_FROM_EMAIL` / `APP_BASE_URL`.
-3. Start the Amplify Gen 2 cloud sandbox (provisions Cognito, DynamoDB, KMS Assignment table, HTTP API, and 7 Lambdas, and generates `amplify_outputs.json`):
+3. Start the Amplify Gen 2 cloud sandbox:
    ```bash
    npx ampx sandbox --once
    ```
@@ -48,32 +54,12 @@ Open `http://localhost:5173`. Use the **"View as"** switcher in the top navbar t
    npm run dev
    ```
 
-## Deploying to AWS Amplify Hosting
-
-1. Push this repository to GitHub (never commit `amplify_outputs.json` or `.env`).
-2. Connect the repository in **AWS Amplify Console** (or via AWS CLI `aws amplify create-app` + `AmplifyBackendDeployFullAccess` service role).
-3. Amplify uses [amplify.yml](amplify.yml) to run `npx ampx pipeline-deploy` for the backend and `npm run build` for the Vite `dist` bundle.
-
-## Environment Variables
-
-| Variable | Where | Purpose |
-|---|---|---|
-| `VITE_MOCK_MODE` | Frontend build/dev | Set `true` to run locally without `amplify_outputs.json` |
-| `SES_FROM_EMAIL` | Backend Lambda env | Verified Amazon SES sender address (defaults to sandbox log fallback) |
-| `APP_BASE_URL` | Backend Lambda env | Base URL included in SES notification emails |
-
 ## Available Scripts
 
 - `npm run dev` — Start Vite dev server
 - `npm run dev:mock` — Start Vite dev server in local demo mode (no AWS backend required)
 - `npm run build` — Type-check and build production bundle (`dist/`)
-- `npm test` — Run Vitest unit, property-based (`fast-check`), and React Testing Library tests
+- `npm test` — Run Vitest unit, property-based (`fast-check`), security/privacy, and React Testing Library tests
 - `npm run lint` — Run ESLint and Prettier checks
 - `npm run typecheck:backend` — Strict TypeScript check on `amplify/` backend
 - `npm run sandbox` — Start `npx ampx sandbox`
-
-## Demo Screenshots
-
-- *Snowy 3D Village & Roaming Santa Hero* — *(Add screenshot after deploy)*
-- *Create Exchange Wizard & Visual Off-Limits Pair Picker* — *(Add screenshot after deploy)*
-- *3D Gift Unwrap Reveal & Recipient Wishlist* — *(Add screenshot after deploy)*

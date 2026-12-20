@@ -34,7 +34,7 @@ export default function Wishlist() {
       setSizesAndAllergies(wl.sizesAndAllergies);
       setForMyGiftee(qa.forMyGiftee);
       setAskedToMe(qa.askedToMe);
-      setDrawCompleted(detail.exchange.status === 'DRAWN');
+      setDrawCompleted(detail.exchange.status !== 'OPEN');
     } catch (err) {
       addToast({
         title: 'Could not load wishlist',
@@ -70,6 +70,7 @@ export default function Wishlist() {
             <WishlistEditor
               initialItems={items}
               initialSizesAndAllergies={sizesAndAllergies}
+              drawCompleted={drawCompleted}
               onSave={async (nextItems, nextSizes) => {
                 await api.saveMyWishlist(exchangeId, nextItems, nextSizes);
                 addToast({ title: 'Wishlist saved privately!', variant: 'success' });
@@ -87,6 +88,11 @@ export default function Wishlist() {
               onAnswerQuestion={async (qId, ans) => {
                 await api.answerQuestion(exchangeId, qId, ans);
                 addToast({ title: 'Reply sent anonymously!', variant: 'success' });
+                await load();
+              }}
+              onReportQuestion={async (qId) => {
+                await api.reportMessage(exchangeId, 'QUESTION', qId);
+                addToast({ title: 'Message reported to organizer', variant: 'success' });
                 await load();
               }}
             />

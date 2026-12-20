@@ -9,12 +9,14 @@ import { Input } from '../ui/input';
 interface WishlistEditorProps {
   initialItems: WishlistItem[];
   initialSizesAndAllergies: string;
+  drawCompleted?: boolean;
   onSave: (items: WishlistItem[], sizesAndAllergies: string) => Promise<void>;
 }
 
 export function WishlistEditor({
   initialItems,
   initialSizesAndAllergies,
+  drawCompleted = false,
   onSave,
 }: WishlistEditorProps) {
   const [items, setItems] = useState<WishlistItem[]>(initialItems);
@@ -73,7 +75,8 @@ export function WishlistEditor({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Your Private Wishlist</CardTitle>
           <Badge variant="green">
-            <Lock className="h-3 w-3" /> Private until draw (only your Santa sees this)
+            <Lock className="h-3 w-3" />{' '}
+            {drawCompleted ? 'Visible to your Secret Santa only' : 'Private until draw'}
           </Badge>
         </div>
         <CardDescription>

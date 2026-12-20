@@ -14,6 +14,7 @@ import {
   evaluateMysteryState,
 } from '../../amplify/functions/shared/mysteryDetective';
 import { repairDrawOnDropout } from '../../amplify/functions/shared/repairAlgorithm';
+import { sanitizePlainText } from '../../amplify/functions/shared/sanitize';
 import type {
   AuditLogRecord,
   DeliveryRecord,
@@ -22,9 +23,13 @@ import type {
   FeasibilityResult,
   ForbiddenPairInput,
   ForbiddenPairRecord,
+  GiftNoteRecord,
+  GiftNoteStatus,
   GiftQuestionRecord,
   InAppNotification,
   InAppNotificationCategory,
+  LetterSignaturePolicy,
+  MemberRosterView,
   MemoryAlbumStory,
   MemoryCategory,
   MemoryReactionType,
@@ -44,6 +49,7 @@ import type {
   ParticipantRecord,
   PublicDeliveryView,
   RecipientMemoryGiftSummary,
+  SignatureMode,
   WishlistItem,
 } from '../../amplify/functions/shared/types';
 
@@ -56,9 +62,17 @@ export interface MockUser {
 
 export interface ExchangeDetailResponse {
   exchange: ExchangeRecord;
-  participants: Omit<ParticipantRecord, 'email'>[];
+  participants: MemberRosterView[];
   forbiddenPairs: ForbiddenPairRecord[];
   auditLogs: AuditLogRecord[];
+}
+
+export interface ListMembersResponse {
+  exchangeId: string;
+  isOrganizer: boolean;
+  joinedCount: number;
+  privacyNotice: string;
+  members: MemberRosterView[];
 }
 
 export interface MyAssignmentResponse {
@@ -79,6 +93,33 @@ export interface WishlistPayload {
   items: WishlistItem[];
   sizesAndAllergies: string;
   updatedAt: string | null;
+  drawVersion?: number;
+  boughtItemIds?: string[];
+}
+
+export interface MyLetterResponse {
+  note: {
+    body: string;
+    signatureMode: SignatureMode;
+    giftDescription: string;
+    status: GiftNoteStatus;
+    thankYouText?: string;
+    thankYouAt?: string;
+    needsReaddressing: boolean;
+    updatedAt: string;
+  } | null;
+  letterSignaturePolicy: LetterSignaturePolicy;
+  locked: boolean;
+}
+
+export interface IncomingGiftNoteResponse {
+  body: string;
+  signatureMode: SignatureMode;
+  signatureLabel: string;
+  giftDescription: string;
+  openedAt: string;
+  thankYouText?: string;
+  isDefaultNote: boolean;
 }
 
 export interface QaResponse {
@@ -147,6 +188,8 @@ interface MockDatabase {
   forbiddenPairs: ForbiddenPairRecord[];
   wishlists: Record<string, WishlistPayload>; // key: `${exchangeId}#${userId}`
   assignments: Record<string, Record<string, string>>; // exchangeId -> { giverId: receiverId }
+  boughtItems: Record<string, string[]>; // key: `${exchangeId}#${giverId}`
+  giftNotes: Record<string, GiftNoteRecord>; // key: `${exchangeId}#${giverId}`
   auditLogs: AuditLogRecord[];
   questions: GiftQuestionRecord[];
   mysteryConfigs?: Record<string, MysteryScheduleConfig>;
@@ -159,7 +202,8 @@ interface MockDatabase {
   deliveries?: Record<string, DeliveryRecord[]>; // key: exchangeId
 }
 
-const STORAGE_KEY = 'secret_santa_sorted_mock_v1';
+const STORAGE_KEY = 'secret_santa_sorted_mock_v2';
+const DEFAULT_SANTA_NOTE = 'Merry Christmas! Your Secret Santa picked this with love.';
 
 const DEMO_USERS: MockUser[] = [
   { userId: 'user-alex', email: 'alex@northpole.dev', displayName: 'Alex Rivera', city: 'Seattle' },
@@ -184,6 +228,7 @@ function createSeedDatabase(): MockDatabase {
     city: u.city,
     status: 'ACTIVE',
     wishlistReady: true,
+    letterWritten: false,
     ribbonColor: ribbons[idx % ribbons.length]!,
     joinedAt: now,
   }));
@@ -260,6 +305,7 @@ function createSeedDatabase(): MockDatabase {
         status: 'OPEN',
         drawVersion: 0,
         singleCycleMode: true,
+        letterSignaturePolicy: 'GIVER_CHOICE',
         createdAt: now,
       },
     ],
@@ -274,6 +320,8 @@ function createSeedDatabase(): MockDatabase {
     ],
     wishlists,
     assignments: {},
+    boughtItems: {},
+    giftNotes: {},
     auditLogs: [
       {
         id: 'audit-seed-1',
@@ -498,6 +546,18 @@ function saveDb(db: MockDatabase): void {
   }
 }
 
+function isExchangeRevealOpen(exchange: ExchangeRecord): boolean {
+  return (
+    exchange.status === 'REVEAL_OPEN' ||
+    exchange.status === 'CLOSED' ||
+    Boolean(
+      exchange.status === 'DRAWN' &&
+      exchange.revealOpenAt &&
+      Date.now() >= Date.parse(exchange.revealOpenAt),
+    )
+  );
+}
+
 function pushInAppNotifications(
   db: MockDatabase,
   params: {
@@ -554,7 +614,7 @@ function seedInitialNotificationsIfNeeded(db: MockDatabase): void {
 
   const drawnExchange = db.exchanges.find(
     (e) =>
-      e.status === 'DRAWN' &&
+      e.status !== 'OPEN' &&
       db.participants.some((p) => p.exchangeId === e.id && p.userId === uid && p.status === 'ACTIVE'),
   );
   if (!drawnExchange) return;
@@ -597,8 +657,6 @@ function ensureExchangeDeliveries(db: MockDatabase, exchange: ExchangeRecord): D
   const created = entries.map(([giverId, receiverId], idx) => {
     const giver = byUserId.get(giverId) ?? { userId: giverId, displayName: 'Santa', city: 'New Delhi' };
     const recipient = byUserId.get(receiverId) ?? { userId: receiverId, displayName: 'Recipient', city: 'Mumbai' };
-    // Keep user-1 incoming starting at GIFT_PREPARED so a full 6-step walkthrough can be tested,
-    // while giving other participants varied in-flight/delayed states for organizer monitoring.
     let initialStatus: DeliveryStatus = 'GIFT_PREPARED';
     if (receiverId !== db.currentUser.userId && giverId !== db.currentUser.userId) {
       if (idx % 3 === 1) initialStatus = 'IN_TRANSIT';
@@ -691,18 +749,95 @@ export const mockEngine = {
     const exchange = db.exchanges.find((e) => e.id === exchangeId);
     if (!exchange) throw new Error('Exchange not found');
     const participants = db.participants.filter((p) => p.exchangeId === exchangeId);
+    const callerMember = participants.find(
+      (p) => p.userId === db.currentUser.userId && p.status !== 'DROPPED',
+    );
+    if (!callerMember) throw new Error('Forbidden: not a member of this exchange');
+
     const isOrganizer = exchange.organizerId === db.currentUser.userId;
     return {
       exchange: {
         ...exchange,
         inviteCode: isOrganizer ? exchange.inviteCode : 'HIDDEN',
       },
-      participants: participants.map(({ email: _e, ...rest }) => rest),
+      participants: participants.map((p) => ({
+        id: p.id,
+        exchangeId: p.exchangeId,
+        userId: p.userId,
+        displayName: p.displayName,
+        email: isOrganizer ? p.email : undefined,
+        city: p.city,
+        status: p.status,
+        wishlistReady: p.wishlistReady,
+        letterWritten: isOrganizer ? Boolean(p.letterWritten) : false,
+        ribbonColor: p.ribbonColor,
+        joinedAt: p.joinedAt,
+      })),
       forbiddenPairs: isOrganizer
         ? db.forbiddenPairs.filter((f) => f.exchangeId === exchangeId)
         : [],
       auditLogs: db.auditLogs.filter((a) => a.exchangeId === exchangeId),
     };
+  },
+
+  listMembers(exchangeId: string): ListMembersResponse {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange) throw new Error('Exchange not found');
+    const participants = db.participants.filter((p) => p.exchangeId === exchangeId);
+    const callerMember = participants.find(
+      (p) => p.userId === db.currentUser.userId && p.status !== 'DROPPED',
+    );
+    if (!callerMember) throw new Error('Forbidden: you are not a member of this exchange');
+
+    const isOrganizer = exchange.organizerId === db.currentUser.userId;
+    const joinedCount = participants.filter(
+      (p) => p.status !== 'DROPPED' && p.status !== 'INVITED',
+    ).length;
+
+    return {
+      exchangeId,
+      isOrganizer,
+      joinedCount,
+      privacyNotice: "You can see who's in the group, not who drew whom.",
+      members: participants.map((p) => ({
+        id: p.id,
+        exchangeId: p.exchangeId,
+        userId: p.userId,
+        displayName: p.displayName,
+        email: isOrganizer ? p.email : undefined,
+        city: p.city,
+        status: p.status,
+        wishlistReady: Boolean(p.wishlistReady),
+        letterWritten: isOrganizer ? Boolean(p.letterWritten) : false,
+        ribbonColor: p.ribbonColor,
+        joinedAt: p.joinedAt,
+      })),
+    };
+  },
+
+  transferOrganizer(exchangeId: string, newOrganizerId: string): { newOrganizerId: string } {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange) throw new Error('Exchange not found');
+    if (exchange.organizerId !== db.currentUser.userId) {
+      throw new Error('Only the current organizer can transfer host rights');
+    }
+    const target = db.participants.find(
+      (p) => p.exchangeId === exchangeId && p.userId === newOrganizerId && p.status === 'ACTIVE',
+    );
+    if (!target) throw new Error('Target participant must be active');
+
+    exchange.organizerId = newOrganizerId;
+    db.auditLogs.push({
+      id: `audit-${Date.now()}`,
+      exchangeId,
+      eventType: 'ORGANIZER_TRANSFERRED',
+      details: 'Organizer role transferred to another active member.',
+      timestamp: new Date().toISOString(),
+    });
+    saveDb(db);
+    return { newOrganizerId };
   },
 
   createExchange(input: {
@@ -713,6 +848,8 @@ export const mockEngine = {
     displayName: string;
     city: string;
     singleCycleMode?: boolean;
+    letterSignaturePolicy?: LetterSignaturePolicy;
+    revealOpenAt?: string;
   }): ExchangeRecord {
     const db = loadDb();
     const now = new Date().toISOString();
@@ -729,6 +866,8 @@ export const mockEngine = {
       status: 'OPEN',
       drawVersion: 0,
       singleCycleMode: Boolean(input.singleCycleMode),
+      letterSignaturePolicy: input.letterSignaturePolicy ?? 'GIVER_CHOICE',
+      revealOpenAt: input.revealOpenAt,
       createdAt: now,
     };
     db.exchanges.unshift(exchange);
@@ -741,6 +880,7 @@ export const mockEngine = {
       city: input.city,
       status: 'ACTIVE',
       wishlistReady: false,
+      letterWritten: false,
       ribbonColor: '#B3202A',
       joinedAt: now,
     });
@@ -780,6 +920,7 @@ export const mockEngine = {
         city: input.city,
         status: 'ACTIVE',
         wishlistReady: false,
+        letterWritten: false,
         ribbonColor: ribbons[count % ribbons.length]!,
         joinedAt: now,
       });
@@ -1002,6 +1143,7 @@ export const mockEngine = {
 
     if (exchange.status === 'OPEN') {
       target.status = 'DROPPED';
+      target.letterWritten = false;
       if (exchange.organizerId === droppedUserId) {
         const nextOrg = activeIds.find((id) => id !== droppedUserId);
         if (nextOrg) exchange.organizerId = nextOrg;
@@ -1028,7 +1170,44 @@ export const mockEngine = {
     });
 
     target.status = 'DROPPED';
+    target.letterWritten = false;
     delete db.wishlists[`${exchangeId}#${droppedUserId}`];
+    delete db.giftNotes[`${exchangeId}#${droppedUserId}`];
+    delete db.boughtItems[`${exchangeId}#${droppedUserId}`];
+
+    // Delete any incoming GiftNote addressed to dropped user (unless overwritten below for affected giver)
+    for (const [key, note] of Object.entries(db.giftNotes)) {
+      if (
+        note.exchangeId === exchangeId &&
+        note.receiverId === droppedUserId &&
+        !repair.affectedGiverIds.includes(note.giverId)
+      ) {
+        delete db.giftNotes[key];
+      }
+    }
+
+    // Clear affected givers' saved letters & reset letterWritten flag; unaffected givers remain untouched
+    for (const giverId of repair.affectedGiverIds) {
+      delete db.boughtItems[`${exchangeId}#${giverId}`];
+      const existingNote = db.giftNotes[`${exchangeId}#${giverId}`];
+      db.giftNotes[`${exchangeId}#${giverId}`] = {
+        exchangeId,
+        giverId,
+        receiverId: repair.assignments[giverId]!,
+        body: '',
+        signatureMode: existingNote?.signatureMode ?? 'ANONYMOUS',
+        giftDescription: '',
+        status: 'DRAFT',
+        needsReaddressing: true,
+        createdAt: existingNote?.createdAt ?? now,
+        updatedAt: now,
+      };
+      const p = db.participants.find(
+        (item) => item.exchangeId === exchangeId && item.userId === giverId,
+      );
+      if (p) p.letterWritten = false;
+    }
+
     db.assignments[exchangeId] = repair.assignments;
     exchange.drawVersion += 1;
     if (repair.newOrganizerId) exchange.organizerId = repair.newOrganizerId;
@@ -1111,15 +1290,266 @@ export const mockEngine = {
 
   getRecipientWishlist(exchangeId: string): WishlistPayload {
     const db = loadDb();
-    const receiverId = db.assignments[exchangeId]?.[db.currentUser.userId];
-    if (!receiverId) throw new Error('Draw not completed yet');
-    return (
-      db.wishlists[`${exchangeId}#${receiverId}`] ?? {
-        items: [],
-        sizesAndAllergies: '',
-        updatedAt: null,
-      }
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange || exchange.status === 'OPEN') {
+      throw new Error('Forbidden: draw has not completed yet');
+    }
+    const me = db.participants.find(
+      (p) =>
+        p.exchangeId === exchangeId && p.userId === db.currentUser.userId && p.status === 'ACTIVE',
     );
+    if (!me) throw new Error('Forbidden: not an active participant');
+
+    const receiverId = db.assignments[exchangeId]?.[db.currentUser.userId];
+    if (!receiverId) throw new Error('Forbidden: no assignment found');
+    const wl = db.wishlists[`${exchangeId}#${receiverId}`] ?? {
+      items: [],
+      sizesAndAllergies: '',
+      updatedAt: null,
+    };
+    return {
+      ...wl,
+      drawVersion: exchange.drawVersion,
+      boughtItemIds: db.boughtItems[`${exchangeId}#${db.currentUser.userId}`] ?? [],
+    };
+  },
+
+  saveBoughtChecklist(exchangeId: string, boughtItemIds: string[]): string[] {
+    const db = loadDb();
+    const receiverId = db.assignments[exchangeId]?.[db.currentUser.userId];
+    if (!receiverId) throw new Error('Forbidden');
+    db.boughtItems[`${exchangeId}#${db.currentUser.userId}`] = boughtItemIds;
+    saveDb(db);
+    return boughtItemIds;
+  },
+
+  getMyLetter(exchangeId: string): MyLetterResponse {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange) throw new Error('Exchange not found');
+    const note = db.giftNotes[`${exchangeId}#${db.currentUser.userId}`] ?? null;
+    return {
+      note: note
+        ? {
+            body: note.body,
+            signatureMode: note.signatureMode,
+            giftDescription: note.giftDescription ?? '',
+            status: note.status,
+            thankYouText: note.thankYouText,
+            thankYouAt: note.thankYouAt,
+            needsReaddressing: Boolean(note.needsReaddressing),
+            updatedAt: note.updatedAt,
+          }
+        : null,
+      letterSignaturePolicy: exchange.letterSignaturePolicy ?? 'GIVER_CHOICE',
+      locked: isExchangeRevealOpen(exchange),
+    };
+  },
+
+  saveMyLetter(
+    exchangeId: string,
+    input: {
+      body: string;
+      signatureMode: SignatureMode;
+      giftDescription?: string;
+      status?: 'DRAFT' | 'READY';
+    },
+  ): { saved: boolean; letterWritten: boolean; signatureMode: SignatureMode } {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange) throw new Error('Exchange not found');
+    if (isExchangeRevealOpen(exchange)) {
+      throw new Error('Gifts are already open; Santa letters can no longer be edited.');
+    }
+    const receiverId = db.assignments[exchangeId]?.[db.currentUser.userId];
+    if (!receiverId) throw new Error('Run the draw before writing your Santa letter.');
+
+    const policy = exchange.letterSignaturePolicy ?? 'GIVER_CHOICE';
+    const effectiveSig: SignatureMode =
+      policy === 'ALWAYS_ANONYMOUS'
+        ? 'ANONYMOUS'
+        : policy === 'ALWAYS_REVEAL'
+          ? 'REVEAL'
+          : input.signatureMode;
+
+    const cleanBody = sanitizePlainText(input.body).slice(0, 600);
+    const cleanDesc = sanitizePlainText(input.giftDescription ?? '').slice(0, 160);
+    const now = new Date().toISOString();
+    const existing = db.giftNotes[`${exchangeId}#${db.currentUser.userId}`];
+
+    db.giftNotes[`${exchangeId}#${db.currentUser.userId}`] = {
+      exchangeId,
+      giverId: db.currentUser.userId,
+      receiverId,
+      body: cleanBody,
+      signatureMode: effectiveSig,
+      giftDescription: cleanDesc,
+      status: input.status ?? 'READY',
+      needsReaddressing: false,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    const letterWritten = cleanBody.length > 0;
+    const part = db.participants.find(
+      (p) => p.exchangeId === exchangeId && p.userId === db.currentUser.userId,
+    );
+    if (part) part.letterWritten = letterWritten;
+    saveDb(db);
+    return { saved: true, letterWritten, signatureMode: effectiveSig };
+  },
+
+  openGifts(exchangeId: string, revealOpenAt?: string): { status: string; revealOpenAt: string } {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange) throw new Error('Exchange not found');
+    if (exchange.organizerId !== db.currentUser.userId) {
+      throw new Error('Only the organizer can open the gifts');
+    }
+    if (exchange.status === 'OPEN') {
+      throw new Error('Run the Secret Santa draw before opening gifts');
+    }
+    const now = new Date().toISOString();
+    if (revealOpenAt && Date.parse(revealOpenAt) > Date.now()) {
+      exchange.revealOpenAt = revealOpenAt;
+      saveDb(db);
+      return { status: exchange.status, revealOpenAt };
+    }
+    exchange.status = 'REVEAL_OPEN';
+    exchange.revealOpenAt = now;
+    db.auditLogs.push({
+      id: `audit-${Date.now()}`,
+      exchangeId,
+      eventType: 'GIFTS_OPENED',
+      details: 'Organizer opened gifts for all participants.',
+      timestamp: now,
+    });
+    saveDb(db);
+    return { status: exchange.status, revealOpenAt: now };
+  },
+
+  getMyGiftNote(exchangeId: string): IncomingGiftNoteResponse {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange) throw new Error('Exchange not found');
+    const me = db.participants.find(
+      (p) =>
+        p.exchangeId === exchangeId && p.userId === db.currentUser.userId && p.status === 'ACTIVE',
+    );
+    if (!me) throw new Error('Forbidden: not an active participant');
+    if (!isExchangeRevealOpen(exchange)) {
+      throw new Error('Your Secret Santa has a surprise for you — gifts have not been opened yet.');
+    }
+
+    const note = Object.values(db.giftNotes).find(
+      (n) => n.exchangeId === exchangeId && n.receiverId === db.currentUser.userId,
+    );
+    const now = new Date().toISOString();
+
+    if (!note || !note.body.trim()) {
+      return {
+        body: DEFAULT_SANTA_NOTE,
+        signatureMode: 'ANONYMOUS',
+        signatureLabel: 'Your Secret Santa',
+        giftDescription: note?.giftDescription ?? '',
+        openedAt: note?.openedAt ?? now,
+        thankYouText: note?.thankYouText,
+        isDefaultNote: true,
+      };
+    }
+
+    if (!note.openedAt) {
+      note.openedAt = now;
+      note.status = 'DELIVERED';
+      saveDb(db);
+    }
+
+    let signatureLabel = 'Your Secret Santa';
+    if (note.signatureMode === 'REVEAL') {
+      const giver = db.participants.find(
+        (p) => p.exchangeId === exchangeId && p.userId === note.giverId,
+      );
+      if (giver) signatureLabel = giver.displayName;
+    }
+
+    return {
+      body: note.body,
+      signatureMode: note.signatureMode,
+      signatureLabel,
+      giftDescription: note.giftDescription ?? '',
+      openedAt: note.openedAt,
+      thankYouText: note.thankYouText,
+      isDefaultNote: false,
+    };
+  },
+
+  sendThankYou(exchangeId: string, thankYouText: string): { sent: boolean; thankYouAt: string } {
+    const db = loadDb();
+    const exchange = db.exchanges.find((e) => e.id === exchangeId);
+    if (!exchange || !isExchangeRevealOpen(exchange)) {
+      throw new Error('Thank-you notes open once gifts are revealed.');
+    }
+    const cleanText = sanitizePlainText(thankYouText);
+    const now = new Date().toISOString();
+    let note = Object.values(db.giftNotes).find(
+      (n) => n.exchangeId === exchangeId && n.receiverId === db.currentUser.userId,
+    );
+
+    if (!note) {
+      const giverEntry = Object.entries(db.assignments[exchangeId] ?? {}).find(
+        ([, r]) => r === db.currentUser.userId,
+      );
+      if (!giverEntry) throw new Error('Assignment not found');
+      note = {
+        exchangeId,
+        giverId: giverEntry[0],
+        receiverId: db.currentUser.userId,
+        body: '',
+        signatureMode: 'ANONYMOUS',
+        status: 'DELIVERED',
+        thankYouText: cleanText,
+        thankYouAt: now,
+        createdAt: now,
+        updatedAt: now,
+        openedAt: now,
+      };
+      db.giftNotes[`${exchangeId}#${giverEntry[0]}`] = note;
+    } else {
+      note.thankYouText = cleanText;
+      note.thankYouAt = now;
+    }
+    saveDb(db);
+    return { sent: true, thankYouAt: now };
+  },
+
+  reportMessage(
+    exchangeId: string,
+    targetType: 'QUESTION' | 'GIFT_NOTE',
+    targetId: string,
+    reason = 'Inappropriate content',
+  ): void {
+    const db = loadDb();
+    const now = new Date().toISOString();
+    if (targetType === 'QUESTION') {
+      const q = db.questions.find((item) => item.id === targetId);
+      if (q) q.reportedAt = now;
+    } else {
+      const note = Object.values(db.giftNotes).find(
+        (n) => n.exchangeId === exchangeId && n.receiverId === db.currentUser.userId,
+      );
+      if (note) {
+        note.reportedAt = now;
+        note.reportReason = sanitizePlainText(reason);
+      }
+    }
+    db.auditLogs.push({
+      id: `audit-${Date.now()}`,
+      exchangeId,
+      eventType: 'MESSAGE_REPORTED',
+      details: `A ${targetType.toLowerCase()} message was flagged for organizer review (${sanitizePlainText(reason)}).`,
+      timestamp: now,
+    });
+    saveDb(db);
   },
 
   getQa(exchangeId: string): QaResponse {
@@ -1140,7 +1570,7 @@ export const mockEngine = {
       id: `q-${Date.now()}`,
       exchangeId,
       recipientId: myRecipientId,
-      questionText,
+      questionText: sanitizePlainText(questionText),
       createdAt: new Date().toISOString(),
     };
     db.questions.push(q);
@@ -1157,7 +1587,7 @@ export const mockEngine = {
         item.recipientId === db.currentUser.userId,
     );
     if (!q) throw new Error('Question not found');
-    q.answerText = answerText;
+    q.answerText = sanitizePlainText(answerText);
     q.answeredAt = new Date().toISOString();
     saveDb(db);
   },

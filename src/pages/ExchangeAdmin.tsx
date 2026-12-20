@@ -1,7 +1,7 @@
 import {
   ArrowRight,
   Bell,
-  CheckCircle2,
+  CalendarClock,
   Clock,
   Copy,
   Eye,
@@ -10,11 +10,11 @@ import {
   RefreshCw,
   ShieldAlert,
   Sparkles,
-  UserMinus,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type { ForbiddenPairInput } from '../../amplify/functions/shared/types';
+import { GroupMembersPanel } from '../components/exchange/GroupMembersPanel';
 import { VisualPairPicker } from '../components/forms/CreateExchangeWizard';
 import { MysteryOrganizerPanel } from '../components/mystery/MysteryOrganizerPanel';
 import { SceneCanvas } from '../components/three/SceneCanvas';
@@ -22,10 +22,11 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Dialog, DialogContent, DialogTrigger } from '../components/ui/dialog';
+import { Input } from '../components/ui/input';
 import { Skeleton } from '../components/ui/skeleton';
 import { useCountdown } from '../hooks/useCountdown';
 import { api } from '../lib/api';
-import type { AdminPairingEntry, ExchangeDetailResponse } from '../lib/mockEngine';
+import type { AdminPairingEntry, ExchangeDetailResponse, ListMembersResponse } from '../lib/mockEngine';
 import { playJingle } from '../lib/sound';
 import { formatBudget, formatDateShort } from '../lib/utils';
 import { useAppStore } from '../store/useAppStore';
@@ -39,18 +40,25 @@ export default function ExchangeAdmin() {
   const setDrawAnimationActive = useAppStore((s) => s.setDrawAnimationActive);
 
   const [detail, setDetail] = useState<ExchangeDetailResponse | null>(null);
+  const [membersState, setMembersState] = useState<ListMembersResponse | null>(null);
   const [pairs, setPairs] = useState<ForbiddenPairInput[]>([]);
   const [adminPairings, setAdminPairings] = useState<AdminPairingEntry[]>([]);
   const [showAdminPairings, setShowAdminPairings] = useState(true);
   const [loading, setLoading] = useState(true);
   const [drawConfirmOpen, setDrawConfirmOpen] = useState(false);
+  const [openGiftsDialog, setOpenGiftsDialog] = useState(false);
+  const [scheduledOpenAt, setScheduledOpenAt] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.getExchangeDetail(exchangeId);
+      const [data, membersRes] = await Promise.all([
+        api.getExchangeDetail(exchangeId),
+        api.listMembers(exchangeId),
+      ]);
       setDetail(data);
+      setMembersState(membersRes);
       setPairs(data.forbiddenPairs.map((p) => ({ userAId: p.userAId, userBId: p.userBId })));
       if (
         api.isMockMode() &&
@@ -70,12 +78,23 @@ export default function ExchangeAdmin() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [addToast, exchangeId]);
 
   useEffect(() => {
     if (exchangeId) void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exchangeId, user?.userId]);
+  }, [exchangeId, user?.userId, load]);
+
+  // Real-time fallback polling every 10s so the host sees new members joining live
+  useEffect(() => {
+    if (!exchangeId) return;
+    const interval = window.setInterval(() => {
+      void api
+        .listMembers(exchangeId)
+        .then((res) => setMembersState(res))
+        .catch(() => undefined);
+    }, 10_000);
+    return () => window.clearInterval(interval);
+  }, [exchangeId]);
 
   const countdown = useCountdown(detail?.exchange.exchangeDate ?? '');
 
@@ -101,8 +120,12 @@ export default function ExchangeAdmin() {
     );
   }
 
-  const { exchange, participants, auditLogs } = detail;
-  const activeParticipants = participants.filter((p) => p.status === 'ACTIVE');
+  const { exchange, auditLogs } = detail;
+  const members = membersState?.members ?? detail.participants;
+  const joinedCount =
+    membersState?.joinedCount ??
+    members.filter((m) => m.status !== 'DROPPED' && m.status !== 'INVITED').length;
+  const activeParticipants = members.filter((p) => p.status === 'ACTIVE');
   const isOrganizer = exchange.organizerId === user?.userId;
 
   const handleSavePairs = async () => {
@@ -148,6 +171,30 @@ export default function ExchangeAdmin() {
     }
   };
 
+  const handleOpenGiftsNow = async (scheduleIso?: string) => {
+    setBusy(true);
+    setOpenGiftsDialog(false);
+    try {
+      const res = await api.openGifts(exchange.id, scheduleIso);
+      addToast({
+        title: scheduleIso ? 'Gift reveal scheduled!' : 'Gifts are now open for everyone!',
+        description: scheduleIso
+          ? `Scheduled for ${formatDateShort(res.revealOpenAt)}`
+          : 'All participants can now unwrap their gift and read their Santa letter.',
+        variant: 'success',
+      });
+      await load();
+    } catch (err) {
+      addToast({
+        title: 'Could not open gifts',
+        description: err instanceof Error ? err.message : 'Unknown error',
+        variant: 'error',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDropParticipant = async (userId: string, name: string) => {
     setBusy(true);
     try {
@@ -155,7 +202,7 @@ export default function ExchangeAdmin() {
       addToast({
         title: `${name} removed safely`,
         description:
-          exchange.status === 'DRAWN'
+          exchange.status !== 'OPEN'
             ? `Zero-leak repair updated ${res.affectedCount} assignment(s) (v${res.drawVersion}).`
             : 'Removed before draw.',
         variant: 'success',
@@ -164,6 +211,26 @@ export default function ExchangeAdmin() {
     } catch (err) {
       addToast({
         title: 'Could not remove participant',
+        description: err instanceof Error ? err.message : 'Unknown error',
+        variant: 'error',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTransferOrganizer = async (userId: string, name: string) => {
+    setBusy(true);
+    try {
+      await api.transferOrganizer(exchange.id, userId);
+      addToast({
+        title: `Host role transferred to ${name}`,
+        variant: 'success',
+      });
+      await load();
+    } catch (err) {
+      addToast({
+        title: 'Could not transfer host role',
         description: err instanceof Error ? err.message : 'Unknown error',
         variant: 'error',
       });
@@ -183,7 +250,7 @@ export default function ExchangeAdmin() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="font-display text-3xl font-bold text-white">{exchange.name}</h1>
-                <Badge variant={exchange.status === 'DRAWN' ? 'green' : 'gold'}>
+                <Badge variant={exchange.status !== 'OPEN' ? 'green' : 'gold'}>
                   {exchange.status} (v{exchange.drawVersion})
                 </Badge>
               </div>
@@ -220,10 +287,11 @@ export default function ExchangeAdmin() {
                   <Button variant="secondary">Manage Deliveries</Button>
                 </Link>
               )}
-              {exchange.status === 'DRAWN' && (
+              {exchange.status !== 'OPEN' && (
                 <Link to={`/exchange/${exchange.id}/draw`}>
                   <Button variant="gold">
-                    <Sparkles className="h-4 w-4" /> My Giftee Match
+                    <Sparkles className="h-4 w-4" />{' '}
+                    {exchange.status === 'REVEAL_OPEN' ? 'Open My Gift' : 'My Draw & Letter'}
                   </Button>
                 </Link>
               )}
@@ -286,70 +354,45 @@ export default function ExchangeAdmin() {
         </Card>
 
         <div className="grid gap-6 lg:grid-cols-2">
-          {/* Participants List */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Participants ({activeParticipants.length} Active)</CardTitle>
-              <CardDescription>
-                Hover a friend to make Santa wave in the 3D village. No pairings are ever shown
-                here.
-              </CardDescription>
-            </CardHeader>
-
-            <ul className="space-y-2.5">
-              {participants.map((p) => (
-                <li
-                  key={p.userId}
-                  onMouseEnter={() => setHoveredParticipantId(p.userId)}
-                  onMouseLeave={() => setHoveredParticipantId(null)}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-4 py-3 transition hover:border-[#F5C542]/50"
-                >
-                  <div className="flex items-center gap-3">
-                    <span
-                      className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900"
-                      style={{ border: `2px solid ${p.ribbonColor}` }}
-                    >
-                      <Gift className="h-4 w-4" style={{ color: p.ribbonColor }} />
-                    </span>
-                    <div>
-                      <div className="flex items-center gap-2 font-medium text-white">
-                        {p.displayName}
-                        {p.userId === exchange.organizerId && <Badge variant="muted">Host</Badge>}
-                        {p.status === 'DROPPED' && <Badge variant="red">Dropped</Badge>}
-                      </div>
-                      <div className="text-xs text-slate-400">{p.city}</div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <Badge variant={p.wishlistReady ? 'green' : 'muted'}>
-                      {p.wishlistReady ? (
-                        <>
-                          <CheckCircle2 className="h-3 w-3" /> Wishlist Ready
-                        </>
-                      ) : (
-                        'No Wishlist Yet'
-                      )}
-                    </Badge>
-                    {isOrganizer && p.status === 'ACTIVE' && activeParticipants.length > 3 && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        title="Handle dropout"
-                        aria-label={`Remove or mark ${p.displayName} as dropped`}
-                        onClick={() => handleDropParticipant(p.userId, p.displayName)}
-                      >
-                        <UserMinus className="h-4 w-4 text-rose-300" />
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+          <div className="space-y-6">
+            <GroupMembersPanel
+              members={members}
+              joinedCount={joinedCount}
+              isOrganizer={isOrganizer}
+              organizerId={exchange.organizerId}
+              exchangeStatus={exchange.status}
+              inviteCode={exchange.inviteCode}
+              busy={busy}
+              onHoverMember={setHoveredParticipantId}
+              onCopyInviteLink={() => {
+                const url = `${window.location.origin}/join?code=${encodeURIComponent(exchange.inviteCode)}`;
+                navigator.clipboard?.writeText(url);
+                addToast({ title: 'Invite link copied!', variant: 'success' });
+              }}
+              onCopyInviteCode={() => {
+                navigator.clipboard?.writeText(exchange.inviteCode);
+                addToast({ title: 'Invite code copied!', variant: 'success' });
+              }}
+              onRotateInvite={async () => {
+                const code = await api.rotateInviteCode(exchange.id);
+                addToast({ title: `Invite code rotated: ${code}`, variant: 'success' });
+                await load();
+              }}
+              onResendInvites={async () => {
+                const r = await api.sendExchangeReminder(exchange.id);
+                addToast({
+                  title: 'In-app reminder sent',
+                  description: `Notified ${r.notifiedCount} active participant(s).`,
+                  variant: 'success',
+                });
+                await load();
+              }}
+              onRemoveMember={handleDropParticipant}
+              onTransferOrganizer={handleTransferOrganizer}
+            />
 
             {isOrganizer && exchange.status === 'OPEN' && (
-              <div className="mt-5 border-t border-white/10 pt-4">
+              <Card>
                 <Dialog open={drawConfirmOpen} onOpenChange={setDrawConfirmOpen}>
                   <DialogTrigger asChild>
                     <Button variant="primary" size="lg" className="w-full" disabled={busy}>
@@ -370,9 +413,69 @@ export default function ExchangeAdmin() {
                     </div>
                   </DialogContent>
                 </Dialog>
-              </div>
+              </Card>
             )}
-          </Card>
+
+            {isOrganizer && exchange.status === 'DRAWN' && (
+              <Card className="border-amber-300/35">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    <Gift className="h-5 w-5 text-[#F5C542]" />
+                    Exchange Day Gift Reveal
+                  </CardTitle>
+                  <CardDescription>
+                    Participants are writing their Santa letters. Open gifts now or schedule an
+                    automatic unlock time.
+                  </CardDescription>
+                </CardHeader>
+
+                <div className="space-y-3">
+                  <Dialog open={openGiftsDialog} onOpenChange={setOpenGiftsDialog}>
+                    <DialogTrigger asChild>
+                      <Button variant="gold" size="lg" className="w-full" disabled={busy}>
+                        <Sparkles className="h-5 w-5" /> Open the Gifts
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent
+                      title="Open all gifts now?"
+                      description="This sets the exchange to REVEAL_OPEN, locks Santa letters from further edits, and lets every participant unwrap their gift and read their letter."
+                    >
+                      <div className="flex justify-end gap-2 pt-2">
+                        <Button variant="ghost" onClick={() => setOpenGiftsDialog(false)}>
+                          Not yet
+                        </Button>
+                        <Button
+                          variant="primary"
+                          onClick={() => handleOpenGiftsNow()}
+                          disabled={busy}
+                        >
+                          Yes, Open the Gifts!
+                        </Button>
+                      </div>
+                    </DialogContent>
+                  </Dialog>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Input
+                      type="datetime-local"
+                      aria-label="Scheduled gift opening time"
+                      value={scheduledOpenAt}
+                      onChange={(e) => setScheduledOpenAt(e.target.value)}
+                      className="flex-1"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || !scheduledOpenAt}
+                      onClick={() => handleOpenGiftsNow(new Date(scheduledOpenAt).toISOString())}
+                    >
+                      <CalendarClock className="h-4 w-4" /> Schedule
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            )}
+          </div>
 
           {/* Off-Limits Pairs & Zero-Leak Audit Log */}
           <div className="space-y-6">
@@ -408,7 +511,8 @@ export default function ExchangeAdmin() {
                   Zero-Leak Audit Log
                 </CardTitle>
                 <CardDescription>
-                  Records draw and repair events without ever exposing who drew whom.
+                  Records draw, repair, gift-opening, and moderation events without exposing
+                  pairings or letter text.
                 </CardDescription>
               </CardHeader>
               <ul className="space-y-2 text-xs">
