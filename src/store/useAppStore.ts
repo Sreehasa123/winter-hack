@@ -16,6 +16,7 @@ export interface AuthUserSummary {
 
 interface AppState {
   user: AuthUserSummary | null;
+  authReady: boolean;
   liteMode: boolean;
   snowIntensity: number;
   timeOfDay: 'dusk' | 'day';
@@ -26,6 +27,7 @@ interface AppState {
   toasts: ToastItem[];
   notificationsRevision: number;
   setUser: (user: AuthUserSummary | null) => void;
+  setAuthReady: (ready: boolean) => void;
   setLiteMode: (enabled: boolean) => void;
   setSnowIntensity: (value: number) => void;
   toggleTimeOfDay: () => void;
@@ -51,6 +53,7 @@ function detectInitialLiteMode(): boolean {
 
 export const useAppStore = create<AppState>((set) => ({
   user: null,
+  authReady: false,
   liteMode: detectInitialLiteMode(),
   snowIntensity: 0.7,
   timeOfDay: 'dusk',
@@ -60,7 +63,9 @@ export const useAppStore = create<AppState>((set) => ({
   tourOpen: false,
   toasts: [],
   notificationsRevision: 0,
-  setUser: (user) => set((s) => ({ user, notificationsRevision: s.notificationsRevision + 1 })),
+  setUser: (user) =>
+    set((s) => ({ user, authReady: true, notificationsRevision: s.notificationsRevision + 1 })),
+  setAuthReady: (authReady) => set({ authReady }),
   setLiteMode: (liteMode) => set({ liteMode }),
   setSnowIntensity: (snowIntensity) => set({ snowIntensity }),
   toggleTimeOfDay: () => set((s) => ({ timeOfDay: s.timeOfDay === 'dusk' ? 'day' : 'dusk' })),

@@ -17,6 +17,14 @@ import { useAppStore } from '../store/useAppStore';
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const user = useAppStore((s) => s.user);
+  const authReady = useAppStore((s) => s.authReady);
+  if (!authReady) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center text-sm text-slate-300">
+        Loading your Secret Santa session...
+      </div>
+    );
+  }
   if (!user) return <Navigate to="/auth" replace />;
   return children;
 }

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
+import { Link, useInRouterContext } from 'react-router-dom';
 import { z } from 'zod';
 import { checkFeasibility } from '../../../amplify/functions/shared/drawAlgorithm';
 import type { ExchangeRecord, ForbiddenPairInput } from '../../../amplify/functions/shared/types';
@@ -264,9 +265,13 @@ export function CreateExchangeWizard({
     }
   });
 
+  const inRouter = useInRouterContext();
   const inviteUrl = createdExchange
     ? `${window.location.origin}/join?code=${encodeURIComponent(createdExchange.inviteCode)}`
     : '';
+  const wishlistPath = createdExchange
+    ? `/exchange/${encodeURIComponent(createdExchange.id)}/wishlist`
+    : '/dashboard';
 
   return (
     <Card className="mx-auto max-w-2xl">
@@ -500,12 +505,21 @@ export function CreateExchangeWizard({
                   <span className="truncate">{inviteUrl}</span>
                 </div>
                 <div className="pt-2">
-                  <a
-                    href={`/exchange/${encodeURIComponent(createdExchange.id)}/wishlist`}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c4228]"
-                  >
-                    Continue to Step 1: Private Wishlist <ArrowRight className="h-3.5 w-3.5" />
-                  </a>
+                  {inRouter ? (
+                    <Link
+                      to={wishlistPath}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c4228]"
+                    >
+                      Continue to Step 1: Private Wishlist <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  ) : (
+                    <a
+                      href={wishlistPath}
+                      className="inline-flex items-center gap-2 rounded-xl bg-[#0F5132] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0c4228]"
+                    >
+                      Continue to Step 1: Private Wishlist <ArrowRight className="h-3.5 w-3.5" />
+                    </a>
+                  )}
                 </div>
               </div>
             )}

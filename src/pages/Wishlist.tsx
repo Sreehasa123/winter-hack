@@ -16,6 +16,7 @@ export default function Wishlist() {
   const addToast = useAppStore((s) => s.addToast);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [items, setItems] = useState<WishlistItem[]>([]);
   const [sizesAndAllergies, setSizesAndAllergies] = useState('');
   const [forMyGiftee, setForMyGiftee] = useState<GiftQuestionRecord[]>([]);
@@ -24,6 +25,7 @@ export default function Wishlist() {
 
   const load = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [detail, wl, qa] = await Promise.all([
         api.getExchangeDetail(exchangeId),
@@ -36,9 +38,11 @@ export default function Wishlist() {
       setAskedToMe(qa.askedToMe);
       setDrawCompleted(detail.exchange.status !== 'OPEN');
     } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      setLoadError(message);
       addToast({
         title: 'Could not load wishlist',
-        description: err instanceof Error ? err.message : 'Unknown error',
+        description: message,
         variant: 'error',
       });
     } finally {
@@ -56,20 +60,35 @@ export default function Wishlist() {
       <SceneCanvas />
       <main className="mx-auto max-w-4xl space-y-6 px-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link to={`/exchange/${exchangeId}/admin`}>
+          <Link to="/dashboard">
             <Button variant="ghost">
-              <ArrowLeft className="h-4 w-4" /> Back to Exchange
+              <ArrowLeft className="h-4 w-4" /> Back to Dashboard
             </Button>
           </Link>
-          <Link to={`/exchange/${exchangeId}/admin`}>
-            <Button variant="gold">
-              Next: Group &amp; Draw <ArrowRight className="h-4 w-4" />
-            </Button>
-          </Link>
+          {!loadError && (
+            <Link to={`/exchange/${encodeURIComponent(exchangeId)}/admin`}>
+              <Button variant="gold">
+                Next: Group &amp; Draw <ArrowRight className="h-4 w-4" />
+              </Button>
+            </Link>
+          )}
         </div>
 
         {loading ? (
           <Skeleton className="h-80" />
+        ) : loadError ? (
+          <div className="glass-panel rounded-2xl border border-red-400/30 p-6 text-center">
+            <h2 className="font-display text-xl font-bold text-white">Could not open wishlist</h2>
+            <p className="mt-2 text-sm text-slate-300">{loadError}</p>
+            <div className="mt-4 flex justify-center gap-3">
+              <Button variant="outline" onClick={() => void load()}>
+                Try Again
+              </Button>
+              <Link to="/dashboard">
+                <Button variant="gold">Go to Dashboard</Button>
+              </Link>
+            </div>
+          </div>
         ) : (
           <>
             <WishlistEditor

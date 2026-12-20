@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { AnonymousQaPanel } from '../src/components/forms/AnonymousQaPanel';
 import { CreateExchangeWizard } from '../src/components/forms/CreateExchangeWizard';
@@ -19,6 +20,36 @@ describe('Key UI Forms', () => {
     await user.click(screen.getByRole('button', { name: 'Continue' }));
 
     expect(screen.getByText(/Draw feasibility: Valid draw guaranteed/i)).toBeInTheDocument();
+  });
+
+  it('CreateExchangeWizard navigates via SPA Link to Private Wishlist after invite copy', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/create']}>
+        <Routes>
+          <Route path="/create" element={<CreateExchangeWizard />} />
+          <Route
+            path="/exchange/:exchangeId/wishlist"
+            element={<div data-testid="wishlist-route">Private Wishlist Ready</div>}
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await user.type(screen.getByLabelText('Exchange Name'), 'Winter Friends');
+    await user.type(screen.getByLabelText('Your Display Name'), 'Alex');
+    await user.type(screen.getByLabelText('Your City'), 'Austin');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(screen.getByRole('button', { name: /Create Exchange & Get Invite/i }));
+
+    const wishlistLink = await screen.findByRole('link', {
+      name: /Continue to Step 1: Private Wishlist/i,
+    });
+    expect(wishlistLink).toHaveAttribute('href', expect.stringMatching(/^\/exchange\/.+\/wishlist$/));
+
+    await user.click(wishlistLink);
+    expect(await screen.findByTestId('wishlist-route')).toBeInTheDocument();
   });
 
   it('WishlistEditor adds items, shows privacy badge, and saves', async () => {
