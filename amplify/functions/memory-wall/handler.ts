@@ -12,6 +12,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  stripDynamoKeys,
 } from '../shared/ddb';
 import { generateAlbumStoryWithGemini } from '../shared/memoryWallEngine';
 import { buildDefaultMysterySchedule } from '../shared/mysteryDetective';
@@ -184,7 +185,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         }
       }
 
-      const { pk: _pk, sk: _sk, ...clean } = raw;
+      const clean = stripDynamoKeys(raw);
       visiblePosts.push({
         ...clean,
         imageUrl: resolvedImageUrl,
@@ -359,7 +360,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       updatedAt: new Date().toISOString(),
     };
     await ddb.send(new PutCommand({ TableName: MEMORY_WALL_TABLE, Item: updated }));
-    const { pk: _pk, sk: _sk, ...clean } = updated;
+    const clean = stripDynamoKeys(updated);
     return jsonResponse(200, { post: clean });
   }
 
@@ -457,7 +458,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       updatedAt: new Date().toISOString(),
     };
     await ddb.send(new PutCommand({ TableName: MEMORY_WALL_TABLE, Item: updated }));
-    const { pk: _pk, sk: _sk, ...clean } = updated;
+    const clean = stripDynamoKeys(updated);
     return jsonResponse(200, { post: clean });
   }
 

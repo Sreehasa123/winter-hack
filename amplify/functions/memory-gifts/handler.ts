@@ -6,6 +6,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  stripDynamoKeys,
 } from '../shared/ddb';
 import { generateMemorySuggestionsWithGemini } from '../shared/memoryGiftEngine';
 import {
@@ -192,7 +193,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       approvedForSanta: parsed.data.approvedForSanta,
     };
     await ddb.send(new PutCommand({ TableName: MEMORY_TABLE, Item: updated }));
-    const { pk: _pk, sk: _sk, ...bundle } = updated;
+    const bundle = stripDynamoKeys(updated);
     return jsonResponse(200, { bundle });
   }
 

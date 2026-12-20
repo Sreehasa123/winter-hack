@@ -17,6 +17,16 @@ export const ddb = DynamoDBDocumentClient.from(rawClient, {
   },
 });
 
+/** Removes internal DynamoDB partition and sort keys before returning records to callers. */
+export function stripDynamoKeys<T extends { pk?: unknown; sk?: unknown }>(
+  item: T,
+): Omit<T, 'pk' | 'sk'> {
+  const copy = { ...item };
+  delete copy.pk;
+  delete copy.sk;
+  return copy;
+}
+
 export {
   DeleteCommand,
   GetCommand,
