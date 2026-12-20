@@ -7,15 +7,19 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import { auth } from './auth/resource';
 import { data } from './data/resource';
 import { createExchange } from './functions/create-exchange/resource';
+import { deliveryTracker } from './functions/delivery-tracker/resource';
 import { getMyAssignment } from './functions/get-my-assignment/resource';
 import { getRecipientWishlist } from './functions/get-recipient-wishlist/resource';
 import { handleDropout } from './functions/handle-dropout/resource';
 import { joinExchange } from './functions/join-exchange/resource';
+import { memoryGifts } from './functions/memory-gifts/resource';
+import { memoryWall } from './functions/memory-wall/resource';
+import { mysteryDetective } from './functions/mystery-detective/resource';
 import { runDraw } from './functions/run-draw/resource';
-import { sendNotifications } from './functions/send-notifications/resource';
 
 const backend = defineBackend({
   auth,
@@ -26,7 +30,10 @@ const backend = defineBackend({
   getMyAssignment,
   handleDropout,
   getRecipientWishlist,
-  sendNotifications,
+  mysteryDetective,
+  memoryGifts,
+  memoryWall,
+  deliveryTracker,
 });
 
 // Harden Cognito: disable unauthenticated guest identities & enforce strong passwords
@@ -59,6 +66,55 @@ const assignmentTable = new dynamodb.Table(assignmentStack, 'AssignmentTable', {
   removalPolicy: RemovalPolicy.DESTROY,
 });
 
+const mysteryTable = new dynamodb.Table(assignmentStack, 'MysteryTable', {
+  partitionKey: { name: 'exchangeId', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+  encryptionKey: assignmentKmsKey,
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+  removalPolicy: RemovalPolicy.DESTROY,
+});
+
+const memoryTable = new dynamodb.Table(assignmentStack, 'MemoryTable', {
+  partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+  encryptionKey: assignmentKmsKey,
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+  removalPolicy: RemovalPolicy.DESTROY,
+});
+
+const deliveryTable = new dynamodb.Table(assignmentStack, 'DeliveryTable', {
+  partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+  encryptionKey: assignmentKmsKey,
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+  removalPolicy: RemovalPolicy.DESTROY,
+});
+
+const memoryWallTable = new dynamodb.Table(assignmentStack, 'MemoryWallTable', {
+  partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+  sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+  encryptionKey: assignmentKmsKey,
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+  removalPolicy: RemovalPolicy.DESTROY,
+});
+
+const memoryWallBucket = new s3.Bucket(assignmentStack, 'MemoryWallBucket', {
+  encryption: s3.BucketEncryption.KMS,
+  encryptionKey: assignmentKmsKey,
+  blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+  enforceSSL: true,
+  removalPolicy: RemovalPolicy.DESTROY,
+  autoDeleteObjects: true,
+});
+
 const tables = backend.data.resources.tables;
 const exchangeTable = tables['Exchange'];
 const participantTable = tables['Participant'];
@@ -73,7 +129,10 @@ const runDrawFn = backend.runDraw.resources.lambda;
 const getMyAssignmentFn = backend.getMyAssignment.resources.lambda;
 const handleDropoutFn = backend.handleDropout.resources.lambda;
 const getRecipientWishlistFn = backend.getRecipientWishlist.resources.lambda;
-const sendNotificationsFn = backend.sendNotifications.resources.lambda;
+const mysteryDetectiveFn = backend.mysteryDetective.resources.lambda;
+const memoryGiftsFn = backend.memoryGifts.resources.lambda;
+const memoryWallFn = backend.memoryWall.resources.lambda;
+const deliveryTrackerFn = backend.deliveryTracker.resources.lambda;
 
 // Least-privilege DynamoDB grants per Lambda
 exchangeTable.grantReadWriteData(createExchangeFn);
@@ -107,20 +166,29 @@ wishlistTable.grantReadWriteData(getRecipientWishlistFn);
 assignmentTable.grantReadData(getRecipientWishlistFn);
 giftQuestionTable.grantReadWriteData(getRecipientWishlistFn);
 
-exchangeTable.grantReadData(sendNotificationsFn);
-participantTable.grantReadData(sendNotificationsFn);
+exchangeTable.grantReadData(deliveryTrackerFn);
+participantTable.grantReadData(deliveryTrackerFn);
+assignmentTable.grantReadData(deliveryTrackerFn);
+deliveryTable.grantReadWriteData(deliveryTrackerFn);
 
-// Allow runDraw & handleDropout to invoke sendNotifications asynchronously
-sendNotificationsFn.grantInvoke(runDrawFn);
-sendNotificationsFn.grantInvoke(handleDropoutFn);
+exchangeTable.grantReadData(mysteryDetectiveFn);
+participantTable.grantReadData(mysteryDetectiveFn);
+wishlistTable.grantReadData(mysteryDetectiveFn);
+assignmentTable.grantReadData(mysteryDetectiveFn);
+auditLogTable.grantWriteData(mysteryDetectiveFn);
+mysteryTable.grantReadWriteData(mysteryDetectiveFn);
 
-// Allow sendNotifications to send transactional emails via Amazon SES
-sendNotificationsFn.addToRolePolicy(
-  new iam.PolicyStatement({
-    actions: ['ses:SendEmail', 'ses:SendRawEmail'],
-    resources: ['*'],
-  }),
-);
+exchangeTable.grantReadData(memoryGiftsFn);
+participantTable.grantReadData(memoryGiftsFn);
+assignmentTable.grantReadData(memoryGiftsFn);
+memoryTable.grantReadWriteData(memoryGiftsFn);
+
+exchangeTable.grantReadData(memoryWallFn);
+participantTable.grantReadData(memoryWallFn);
+assignmentTable.grantReadData(memoryWallFn);
+mysteryTable.grantReadData(memoryWallFn);
+memoryWallTable.grantReadWriteData(memoryWallFn);
+memoryWallBucket.grantReadWrite(memoryWallFn);
 
 // Wire exact resource names as environment variables
 const commonEnv = {
@@ -131,6 +199,11 @@ const commonEnv = {
   AUDIT_LOG_TABLE_NAME: auditLogTable.tableName,
   GIFT_QUESTION_TABLE_NAME: giftQuestionTable.tableName,
   ASSIGNMENT_TABLE_NAME: assignmentTable.tableName,
+  MYSTERY_TABLE_NAME: mysteryTable.tableName,
+  MEMORY_TABLE_NAME: memoryTable.tableName,
+  MEMORY_WALL_TABLE_NAME: memoryWallTable.tableName,
+  MEMORY_WALL_BUCKET_NAME: memoryWallBucket.bucketName,
+  DELIVERY_TABLE_NAME: deliveryTable.tableName,
 };
 
 for (const fnResource of [
@@ -140,26 +213,24 @@ for (const fnResource of [
   backend.getMyAssignment,
   backend.handleDropout,
   backend.getRecipientWishlist,
-  backend.sendNotifications,
+  backend.mysteryDetective,
+  backend.memoryGifts,
+  backend.memoryWall,
+  backend.deliveryTracker,
 ]) {
   for (const [key, val] of Object.entries(commonEnv)) {
     fnResource.addEnvironment(key, val);
   }
 }
 
-backend.runDraw.addEnvironment('SEND_NOTIFICATIONS_FN_NAME', sendNotificationsFn.functionName);
-backend.handleDropout.addEnvironment(
-  'SEND_NOTIFICATIONS_FN_NAME',
-  sendNotificationsFn.functionName,
-);
-backend.sendNotifications.addEnvironment(
-  'SES_FROM_EMAIL',
-  process.env.SES_FROM_EMAIL ?? 'noreply@example.com',
-);
-backend.sendNotifications.addEnvironment(
-  'APP_BASE_URL',
-  process.env.APP_BASE_URL ?? 'http://localhost:5173',
-);
+if (process.env.GEMINI_API_KEY) {
+  backend.memoryGifts.addEnvironment('GEMINI_API_KEY', process.env.GEMINI_API_KEY);
+  backend.memoryWall.addEnvironment('GEMINI_API_KEY', process.env.GEMINI_API_KEY);
+}
+if (process.env.GEMINI_MODEL) {
+  backend.memoryGifts.addEnvironment('GEMINI_MODEL', process.env.GEMINI_MODEL);
+  backend.memoryWall.addEnvironment('GEMINI_MODEL', process.env.GEMINI_MODEL);
+}
 
 // API Gateway HTTP API with Cognito JWT Authorizer, throttling, and KMS-encrypted access logs
 const apiStack = backend.createStack('SecretSantaApiStack');
@@ -221,7 +292,10 @@ const wishlistIntegration = new HttpLambdaIntegration(
   'WishlistIntegration',
   getRecipientWishlistFn,
 );
-const notifyIntegration = new HttpLambdaIntegration('NotifyIntegration', sendNotificationsFn);
+const mysteryIntegration = new HttpLambdaIntegration('MysteryIntegration', mysteryDetectiveFn);
+const memoryIntegration = new HttpLambdaIntegration('MemoryGiftsIntegration', memoryGiftsFn);
+const memoryWallIntegration = new HttpLambdaIntegration('MemoryWallIntegration', memoryWallFn);
+const deliveryIntegration = new HttpLambdaIntegration('DeliveryTrackerIntegration', deliveryTrackerFn);
 
 httpApi.addRoutes({
   path: '/exchanges',
@@ -284,9 +358,109 @@ httpApi.addRoutes({
   integration: wishlistIntegration,
 });
 httpApi.addRoutes({
-  path: '/exchanges/{exchangeId}/notify',
+  path: '/exchanges/{exchangeId}/deliveries/me',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: deliveryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/deliveries/admin',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: deliveryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/deliveries/track/{trackingId}',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: deliveryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/deliveries/{trackingId}/status',
+  methods: [apigwv2.HttpMethod.PUT],
+  integration: deliveryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/deliveries/{trackingId}/confirm',
   methods: [apigwv2.HttpMethod.POST],
-  integration: notifyIntegration,
+  integration: deliveryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/mystery',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: mysteryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/mystery/guess',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: mysteryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/mystery/admin',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: mysteryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/mystery/config',
+  methods: [apigwv2.HttpMethod.PUT],
+  integration: mysteryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/mystery/reset',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: mysteryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memories',
+  methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.POST],
+  integration: memoryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memories/{memoryId}',
+  methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.DELETE],
+  integration: memoryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memories/generate',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: memoryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memories/share-approval',
+  methods: [apigwv2.HttpMethod.PUT],
+  integration: memoryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/recipient-memory-gifts',
+  methods: [apigwv2.HttpMethod.GET],
+  integration: memoryIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memory-wall',
+  methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.POST],
+  integration: memoryWallIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memory-wall/album',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: memoryWallIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memory-wall/{postId}',
+  methods: [apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.DELETE],
+  integration: memoryWallIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memory-wall/{postId}/react',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: memoryWallIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memory-wall/{postId}/comment',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: memoryWallIntegration,
+});
+httpApi.addRoutes({
+  path: '/exchanges/{exchangeId}/memory-wall/{postId}/moderate',
+  methods: [apigwv2.HttpMethod.POST],
+  integration: memoryWallIntegration,
 });
 
 const httpStage = httpApi.defaultStage!.node.defaultChild as apigwv2.CfnStage;

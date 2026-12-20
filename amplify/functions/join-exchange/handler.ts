@@ -99,5 +99,6 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
 
   logger.info('Participant joined exchange', { exchangeId: exchange.id });
   recordBusinessMetric('ParticipantJoined');
+
   return jsonResponse(200, { exchange, participantId });
 };

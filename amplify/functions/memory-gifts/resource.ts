@@ -1,9 +1,9 @@
 import { defineFunction } from '@aws-amplify/backend';
 
-export const sendNotifications = defineFunction({
-  name: 'send-notifications',
+export const memoryGifts = defineFunction({
+  name: 'memory-gifts',
   entry: './handler.ts',
   runtime: 20,
-  timeoutSeconds: 30,
+  timeoutSeconds: 20,
   memoryMB: 256,
 });

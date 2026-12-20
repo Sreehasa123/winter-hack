@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import {
   ddb,
@@ -32,9 +31,6 @@ const WISHLIST_TABLE = process.env.WISHLIST_TABLE_NAME!;
 const FORBIDDEN_TABLE = process.env.FORBIDDEN_PAIR_TABLE_NAME!;
 const ASSIGNMENT_TABLE = process.env.ASSIGNMENT_TABLE_NAME!;
 const AUDIT_TABLE = process.env.AUDIT_LOG_TABLE_NAME!;
-const NOTIFY_FN_NAME = process.env.SEND_NOTIFICATIONS_FN_NAME;
-
-const lambdaClient = new LambdaClient({});
 
 export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   const caller = getAuthenticatedCaller(event);
@@ -229,27 +225,6 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   ];
 
   await ddb.send(new TransactWriteCommand({ TransactItems: transactItems }));
-
-  const affectedEmails = remainingActive
-    .filter((p) => repair.affectedGiverIds.includes(p.userId))
-    .map((p) => p.email);
-
-  if (NOTIFY_FN_NAME && affectedEmails.length > 0) {
-    await lambdaClient.send(
-      new InvokeCommand({
-        FunctionName: NOTIFY_FN_NAME,
-        InvocationType: 'Event',
-        Payload: Buffer.from(
-          JSON.stringify({
-            exchangeId: exchange.id,
-            type: 'ASSIGNMENT_UPDATED',
-            exchangeName: exchange.name,
-            recipientEmails: affectedEmails,
-          }),
-        ),
-      }),
-    );
-  }
 
   logger.info('Dropout repaired safely', {
     exchangeId: exchange.id,

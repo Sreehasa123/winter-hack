@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { APIGatewayProxyHandlerV2 } from 'aws-lambda';
 import { ddb, GetCommand, QueryCommand, TransactWriteCommand } from '../shared/ddb';
 import { DrawInfeasibleError, generateDraw } from '../shared/drawAlgorithm';
@@ -18,9 +17,6 @@ const PARTICIPANT_TABLE = process.env.PARTICIPANT_TABLE_NAME!;
 const FORBIDDEN_TABLE = process.env.FORBIDDEN_PAIR_TABLE_NAME!;
 const ASSIGNMENT_TABLE = process.env.ASSIGNMENT_TABLE_NAME!;
 const AUDIT_TABLE = process.env.AUDIT_LOG_TABLE_NAME!;
-const NOTIFY_FN_NAME = process.env.SEND_NOTIFICATIONS_FN_NAME;
-
-const lambdaClient = new LambdaClient({});
 
 export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   const caller = getAuthenticatedCaller(event);
@@ -137,23 +133,6 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
   ];
 
   await ddb.send(new TransactWriteCommand({ TransactItems: transactItems }));
-
-  if (NOTIFY_FN_NAME) {
-    await lambdaClient.send(
-      new InvokeCommand({
-        FunctionName: NOTIFY_FN_NAME,
-        InvocationType: 'Event',
-        Payload: Buffer.from(
-          JSON.stringify({
-            exchangeId: exchange.id,
-            type: 'DRAW_READY',
-            exchangeName: exchange.name,
-            recipientEmails: activeParticipants.map((p) => p.email),
-          }),
-        ),
-      }),
-    );
-  }
 
   logger.info('Secret Santa draw completed', {
     exchangeId: exchange.id,

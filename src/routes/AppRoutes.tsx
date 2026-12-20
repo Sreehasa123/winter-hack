@@ -4,9 +4,14 @@ import Auth from '../pages/Auth';
 import CreateExchange from '../pages/CreateExchange';
 import Dashboard from '../pages/Dashboard';
 import ExchangeAdmin from '../pages/ExchangeAdmin';
+import { GiftDeliveryTracker } from '../pages/GiftDeliveryTracker';
 import Join from '../pages/Join';
 import Landing from '../pages/Landing';
+import MemoriesMoments from '../pages/MemoriesMoments';
+import MemoryWall from '../pages/MemoryWall';
 import MyDraw from '../pages/MyDraw';
+import MysteryDetective from '../pages/MysteryDetective';
+import { OrganizerDeliveryDashboard } from '../pages/OrganizerDeliveryDashboard';
 import Wishlist from '../pages/Wishlist';
 import { useAppStore } from '../store/useAppStore';
 
@@ -62,6 +67,46 @@ export function AppRoutes() {
           element={
             <RequireAuth>
               <MyDraw />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/exchange/:exchangeId/mystery"
+          element={
+            <RequireAuth>
+              <MysteryDetective />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/exchange/:exchangeId/memories"
+          element={
+            <RequireAuth>
+              <MemoriesMoments />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/exchange/:exchangeId/memory-wall"
+          element={
+            <RequireAuth>
+              <MemoryWall />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/exchange/:exchangeId/delivery"
+          element={
+            <RequireAuth>
+              <GiftDeliveryTracker />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/exchange/:exchangeId/deliveries-admin"
+          element={
+            <RequireAuth>
+              <OrganizerDeliveryDashboard />
             </RequireAuth>
           }
         />

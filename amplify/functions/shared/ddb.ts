@@ -1,5 +1,6 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -16,4 +17,12 @@ export const ddb = DynamoDBDocumentClient.from(rawClient, {
   },
 });
 
-export { GetCommand, PutCommand, QueryCommand, ScanCommand, TransactWriteCommand, UpdateCommand };
+export {
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  ScanCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+};

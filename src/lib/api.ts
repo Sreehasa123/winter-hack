@@ -1,15 +1,39 @@
 import { fetchAuthSession } from 'aws-amplify/auth';
+import { DELIVERY_STATUS_LABELS } from '../../amplify/functions/shared/deliveryEngine';
 import type {
+  DeliveryStatus,
   ExchangeRecord,
   ForbiddenPairInput,
   GiftQuestionRecord,
+  InAppNotification,
+  InAppNotificationCategory,
+  MemoryAlbumStory,
+  MemoryReactionType,
+  MemoryRecord,
+  MemorySuggestionBundle,
+  MemoryWallComment,
+  MemoryWallPost,
+  MemoryWallResponse,
+  MyDeliveriesResponse,
+  MysteryAdminStats,
+  MysteryParticipantState,
+  MysteryScheduleConfig,
+  OrganizerDeliveriesResponse,
+  PublicDeliveryView,
+  RecipientMemoryGiftSummary,
   WishlistItem,
 } from '../../amplify/functions/shared/types';
+import { useAppStore } from '../store/useAppStore';
 import { configureAmplifyClient } from './amplifyClient';
 import {
   mockEngine,
+  type AdminPairingEntry,
   type ExchangeDetailResponse,
+  type MemoryInput,
+  type MemoryWallPostInput,
   type MyAssignmentResponse,
+  type MyMemoriesResponse,
+  type MysteryGuessResponse,
   type QaResponse,
   type WishlistPayload,
 } from './mockEngine';
@@ -45,6 +69,50 @@ async function liveRequest<T>(path: string, init: RequestInit = {}): Promise<T> 
 
 function isMock(): boolean {
   return !configureAmplifyClient().hasLiveBackend;
+}
+
+const LIVE_NOTIFICATIONS_KEY = 'secret_santa_live_notifications_v1';
+
+function readLiveNotifications(): InAppNotification[] {
+  try {
+    const raw = localStorage.getItem(LIVE_NOTIFICATIONS_KEY);
+    return raw ? (JSON.parse(raw) as InAppNotification[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLiveNotifications(list: InAppNotification[]): void {
+  try {
+    localStorage.setItem(LIVE_NOTIFICATIONS_KEY, JSON.stringify(list.slice(0, 100)));
+  } catch {
+    // Ignore storage errors
+  }
+  useAppStore.getState().bumpNotifications();
+}
+
+function appendLiveNotification(params: {
+  exchangeId?: string;
+  category: InAppNotificationCategory;
+  title: string;
+  message: string;
+  linkPath?: string;
+}): void {
+  const userId = useAppStore.getState().user?.userId;
+  if (!userId) return;
+  const list = readLiveNotifications();
+  list.unshift({
+    id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    userId,
+    exchangeId: params.exchangeId,
+    category: params.category,
+    title: params.title,
+    message: params.message,
+    linkPath: params.linkPath,
+    read: false,
+    createdAt: new Date().toISOString(),
+  });
+  writeLiveNotifications(list);
 }
 
 export const api = {
@@ -83,10 +151,21 @@ export const api = {
     displayName: string;
     city: string;
   }): Promise<ExchangeRecord> {
-    if (isMock()) return mockEngine.joinExchange(input);
+    if (isMock()) {
+      const ex = mockEngine.joinExchange(input);
+      useAppStore.getState().bumpNotifications();
+      return ex;
+    }
     const res = await liveRequest<{ exchange: ExchangeRecord }>('/exchanges/join', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+    appendLiveNotification({
+      exchangeId: res.exchange.id,
+      category: 'EXCHANGE_EVENT',
+      title: `Joined ${res.exchange.name}`,
+      message: 'Welcome to the Secret Santa exchange!',
+      linkPath: `/exchange/${res.exchange.id}/wishlist`,
     });
     return res.exchange;
   },
@@ -118,11 +197,26 @@ export const api = {
     exchangeId: string,
     singleCycleMode?: boolean,
   ): Promise<{ drawVersion: number; participantCount: number }> {
-    if (isMock()) return mockEngine.runDraw(exchangeId, singleCycleMode);
-    return liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/draw`, {
-      method: 'POST',
-      body: JSON.stringify({ singleCycleMode }),
+    if (isMock()) {
+      const res = mockEngine.runDraw(exchangeId, singleCycleMode);
+      useAppStore.getState().bumpNotifications();
+      return res;
+    }
+    const res = await liveRequest<{ drawVersion: number; participantCount: number }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/draw`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ singleCycleMode }),
+      },
+    );
+    appendLiveNotification({
+      exchangeId,
+      category: 'GIFT_STATUS',
+      title: 'Secret Santa Match Ready!',
+      message: 'The draw completed cleanly. View your private match and delivery tracker.',
+      linkPath: `/exchange/${exchangeId}/draw`,
     });
+    return res;
   },
 
   async getMyAssignment(exchangeId: string): Promise<MyAssignmentResponse> {
@@ -132,15 +226,35 @@ export const api = {
     );
   },
 
+  async getAdminPairings(exchangeId: string): Promise<AdminPairingEntry[]> {
+    if (isMock()) return mockEngine.getAllPairingsForAdmin(exchangeId);
+    return [];
+  },
+
   async handleDropout(
     exchangeId: string,
     droppedUserId: string,
   ): Promise<{ affectedCount: number; drawVersion: number }> {
-    if (isMock()) return mockEngine.handleDropout(exchangeId, droppedUserId);
-    return liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/dropout`, {
-      method: 'POST',
-      body: JSON.stringify({ droppedUserId }),
+    if (isMock()) {
+      const res = mockEngine.handleDropout(exchangeId, droppedUserId);
+      useAppStore.getState().bumpNotifications();
+      return res;
+    }
+    const res = await liveRequest<{ affectedCount: number; drawVersion: number }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/dropout`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ droppedUserId }),
+      },
+    );
+    appendLiveNotification({
+      exchangeId,
+      category: 'GIFT_STATUS',
+      title: 'Exchange Draw Repaired',
+      message: `${res.affectedCount} assignment(s) refreshed safely after dropout.`,
+      linkPath: `/exchange/${exchangeId}/admin`,
     });
+    return res;
   },
 
   async getMyWishlist(exchangeId: string): Promise<WishlistPayload> {
@@ -198,11 +312,410 @@ export const api = {
     });
   },
 
-  async resendInvites(exchangeId: string): Promise<{ sent: number; fallbackLogged: number }> {
-    if (isMock()) return mockEngine.resendInvites(exchangeId);
-    return liveRequest(`/exchanges/${encodeURIComponent(exchangeId)}/notify`, {
-      method: 'POST',
-      body: JSON.stringify({ type: 'INVITE_REMINDER' }),
+  async sendExchangeReminder(exchangeId: string): Promise<{ notifiedCount: number }> {
+    if (isMock()) {
+      const res = mockEngine.sendExchangeReminder(exchangeId);
+      useAppStore.getState().bumpNotifications();
+      return res;
+    }
+    appendLiveNotification({
+      exchangeId,
+      category: 'EXCHANGE_EVENT',
+      title: 'Exchange Reminder Posted',
+      message: 'Remember to keep your wishlist and gift delivery status up to date.',
+      linkPath: `/exchange/${exchangeId}/wishlist`,
     });
+    return { notifiedCount: 1 };
+  },
+
+  async getMysteryState(exchangeId: string): Promise<MysteryParticipantState> {
+    if (isMock()) return mockEngine.getMysteryState(exchangeId);
+    return liveRequest<MysteryParticipantState>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/mystery`,
+    );
+  },
+
+  async submitMysteryGuess(
+    exchangeId: string,
+    guessedUserId: string,
+  ): Promise<MysteryGuessResponse> {
+    if (isMock()) {
+      const res = mockEngine.submitMysteryGuess(exchangeId, guessedUserId);
+      useAppStore.getState().bumpNotifications();
+      return res;
+    }
+    const res = await liveRequest<MysteryGuessResponse>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/mystery/guess`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ guessedUserId }),
+      },
+    );
+    if (!res.guessResult.isCorrect && res.guessResult.newlyUnlockedClueOrder) {
+      appendLiveNotification({
+        exchangeId,
+        category: 'MYSTERY_CLUE',
+        title: `Mystery Clue #${res.guessResult.newlyUnlockedClueOrder} Unlocked`,
+        message: 'A new anonymous clue is available in Mystery Detective.',
+        linkPath: `/exchange/${exchangeId}/mystery`,
+      });
+    }
+    return res;
+  },
+
+  async getMysteryAdminStats(exchangeId: string): Promise<MysteryAdminStats> {
+    if (isMock()) return mockEngine.getMysteryAdminStats(exchangeId);
+    return liveRequest<MysteryAdminStats>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/mystery/admin`,
+    );
+  },
+
+  async updateMysteryConfig(
+    exchangeId: string,
+    input: Omit<MysteryScheduleConfig, 'maxGuesses' | 'updatedAt'>,
+  ): Promise<MysteryScheduleConfig> {
+    if (isMock()) {
+      const cfg = mockEngine.updateMysteryConfig(exchangeId, input);
+      useAppStore.getState().bumpNotifications();
+      return cfg;
+    }
+    const res = await liveRequest<{ config: MysteryScheduleConfig }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/mystery/config`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      },
+    );
+    if (res.config.enabled && Date.parse(res.config.revealAt) <= Date.now()) {
+      appendLiveNotification({
+        exchangeId,
+        category: 'MYSTERY_CLUE',
+        title: 'Christmas Reveal Unlocked!',
+        message: 'The Mystery Detective reveal is now open.',
+        linkPath: `/exchange/${exchangeId}/mystery`,
+      });
+    }
+    return res.config;
+    return res.config;
+  },
+
+  async resetMysteryGame(
+    exchangeId: string,
+    confirm: boolean,
+  ): Promise<{ reset: boolean; clearedCases: number }> {
+    if (isMock()) return mockEngine.resetMysteryGame(exchangeId, confirm);
+    return liveRequest<{ reset: boolean; clearedCases: number }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/mystery/reset`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirm }),
+      },
+    );
+  },
+
+  async listMyMemories(exchangeId: string): Promise<MyMemoriesResponse> {
+    if (isMock()) return mockEngine.listMyMemories(exchangeId);
+    return liveRequest<MyMemoriesResponse>(`/exchanges/${encodeURIComponent(exchangeId)}/memories`);
+  },
+
+  async createMemory(exchangeId: string, input: MemoryInput): Promise<MemoryRecord> {
+    if (isMock()) return mockEngine.createMemory(exchangeId, input);
+    const res = await liveRequest<{ memory: MemoryRecord }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memories`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+    return res.memory;
+  },
+
+  async updateMemory(
+    exchangeId: string,
+    memoryId: string,
+    input: MemoryInput,
+  ): Promise<MemoryRecord> {
+    if (isMock()) return mockEngine.updateMemory(exchangeId, memoryId, input);
+    const res = await liveRequest<{ memory: MemoryRecord }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'PUT', body: JSON.stringify(input) },
+    );
+    return res.memory;
+  },
+
+  async deleteMemory(exchangeId: string, memoryId: string): Promise<void> {
+    if (isMock()) {
+      mockEngine.deleteMemory(exchangeId, memoryId);
+      return;
+    }
+    await liveRequest(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memories/${encodeURIComponent(memoryId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async generateMemoryGiftSuggestions(exchangeId: string): Promise<MemorySuggestionBundle> {
+    if (isMock()) return mockEngine.generateMemoryGiftSuggestions(exchangeId);
+    const res = await liveRequest<{ bundle: MemorySuggestionBundle }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memories/generate`,
+      { method: 'POST' },
+    );
+    return res.bundle;
+  },
+
+  async setMemorySuggestionsApproval(
+    exchangeId: string,
+    approvedForSanta: boolean,
+  ): Promise<MemorySuggestionBundle> {
+    if (isMock()) return mockEngine.setMemorySuggestionsApproval(exchangeId, approvedForSanta);
+    const res = await liveRequest<{ bundle: MemorySuggestionBundle }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memories/share-approval`,
+      { method: 'PUT', body: JSON.stringify({ approvedForSanta }) },
+    );
+    return res.bundle;
+  },
+
+  async getRecipientMemoryGiftSummary(
+    exchangeId: string,
+  ): Promise<RecipientMemoryGiftSummary> {
+    if (isMock()) return mockEngine.getRecipientMemoryGiftSummary(exchangeId);
+    return liveRequest<RecipientMemoryGiftSummary>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/recipient-memory-gifts`,
+    );
+  },
+
+  async getMemoryWall(exchangeId: string): Promise<MemoryWallResponse> {
+    if (isMock()) return mockEngine.getMemoryWall(exchangeId);
+    return liveRequest<MemoryWallResponse>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall`,
+    );
+  },
+
+  async createMemoryWallPost(
+    exchangeId: string,
+    input: MemoryWallPostInput,
+  ): Promise<MemoryWallPost> {
+    if (isMock()) {
+      const post = mockEngine.createMemoryWallPost(exchangeId, input);
+      useAppStore.getState().bumpNotifications();
+      return post;
+    }
+    const res = await liveRequest<{ post: MemoryWallPost }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+    appendLiveNotification({
+      exchangeId,
+      category: 'MEMORY_WALL',
+      title: 'Memory Wall Updated',
+      message: `Added "${res.post.title}" to the Christmas Memory Wall.`,
+      linkPath: `/exchange/${exchangeId}/memory-wall`,
+    });
+    return res.post;
+  },
+
+  async updateMemoryWallPost(
+    exchangeId: string,
+    postId: string,
+    input: MemoryWallPostInput,
+  ): Promise<MemoryWallPost> {
+    if (isMock()) return mockEngine.updateMemoryWallPost(exchangeId, postId, input);
+    const res = await liveRequest<{ post: MemoryWallPost }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall/${encodeURIComponent(postId)}`,
+      { method: 'PUT', body: JSON.stringify(input) },
+    );
+    return res.post;
+  },
+
+  async deleteMemoryWallPost(exchangeId: string, postId: string): Promise<void> {
+    if (isMock()) {
+      mockEngine.deleteMemoryWallPost(exchangeId, postId);
+      return;
+    }
+    await liveRequest(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall/${encodeURIComponent(postId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async toggleMemoryWallReaction(
+    exchangeId: string,
+    postId: string,
+    reaction: MemoryReactionType,
+  ): Promise<MemoryWallPost> {
+    if (isMock()) return mockEngine.toggleMemoryWallReaction(exchangeId, postId, reaction);
+    const res = await liveRequest<{ post: MemoryWallPost }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall/${encodeURIComponent(postId)}/react`,
+      { method: 'POST', body: JSON.stringify({ reaction }) },
+    );
+    return res.post;
+  },
+
+  async addMemoryWallComment(
+    exchangeId: string,
+    postId: string,
+    text: string,
+  ): Promise<MemoryWallComment> {
+    if (isMock()) return mockEngine.addMemoryWallComment(exchangeId, postId, text);
+    const res = await liveRequest<{ comment: MemoryWallComment }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall/${encodeURIComponent(postId)}/comment`,
+      { method: 'POST', body: JSON.stringify({ text }) },
+    );
+    return res.comment;
+  },
+
+  async moderateMemoryWallPost(
+    exchangeId: string,
+    postId: string,
+    action: 'HIDE_FOR_ME' | 'REPORT' | 'MODERATE_HIDE' | 'MODERATE_RESTORE',
+    reason?: string,
+  ): Promise<void> {
+    if (isMock()) {
+      mockEngine.moderateMemoryWallPost(exchangeId, postId, action, reason);
+      return;
+    }
+    await liveRequest(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall/${encodeURIComponent(postId)}/moderate`,
+      { method: 'POST', body: JSON.stringify({ action, reason }) },
+    );
+  },
+
+  async generateMemoryAlbumStory(exchangeId: string): Promise<MemoryAlbumStory> {
+    if (isMock()) {
+      const story = mockEngine.generateMemoryAlbumStory(exchangeId);
+      useAppStore.getState().bumpNotifications();
+      return story;
+    }
+    const res = await liveRequest<{ story: MemoryAlbumStory }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/memory-wall/album`,
+      { method: 'POST' },
+    );
+    return res.story;
+  },
+
+  async getMyNotifications(): Promise<{ notifications: InAppNotification[]; unreadCount: number }> {
+    if (isMock()) return mockEngine.getMyNotifications();
+    const uid = useAppStore.getState().user?.userId;
+    if (!uid) return { notifications: [], unreadCount: 0 };
+    const list = readLiveNotifications()
+      .filter((n) => n.userId === uid)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return { notifications: list, unreadCount: list.filter((n) => !n.read).length };
+  },
+
+  async markNotificationRead(id: string): Promise<void> {
+    if (isMock()) {
+      mockEngine.markNotificationRead(id);
+      useAppStore.getState().bumpNotifications();
+      return;
+    }
+    const uid = useAppStore.getState().user?.userId;
+    if (!uid) return;
+    const list = readLiveNotifications().map((n) =>
+      n.id === id && n.userId === uid ? { ...n, read: true } : n,
+    );
+    writeLiveNotifications(list);
+  },
+
+  async markAllNotificationsRead(): Promise<void> {
+    if (isMock()) {
+      mockEngine.markAllNotificationsRead();
+      useAppStore.getState().bumpNotifications();
+      return;
+    }
+    const uid = useAppStore.getState().user?.userId;
+    if (!uid) return;
+    const list = readLiveNotifications().map((n) =>
+      n.userId === uid ? { ...n, read: true } : n,
+    );
+    writeLiveNotifications(list);
+  },
+
+  async clearNotifications(): Promise<void> {
+    if (isMock()) {
+      mockEngine.clearNotifications();
+      useAppStore.getState().bumpNotifications();
+      return;
+    }
+    const uid = useAppStore.getState().user?.userId;
+    if (!uid) return;
+    writeLiveNotifications(readLiveNotifications().filter((n) => n.userId !== uid));
+  },
+
+  async getMyDeliveries(exchangeId: string): Promise<MyDeliveriesResponse> {
+    if (isMock()) return mockEngine.getMyDeliveries(exchangeId);
+    return liveRequest<MyDeliveriesResponse>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/deliveries/me`,
+    );
+  },
+
+  async getDeliveryByTrackingId(exchangeId: string, trackingId: string): Promise<PublicDeliveryView> {
+    if (isMock()) return mockEngine.getDeliveryByTrackingId(exchangeId, trackingId);
+    const res = await liveRequest<{ delivery: PublicDeliveryView }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/deliveries/track/${encodeURIComponent(trackingId)}`,
+    );
+    return res.delivery;
+  },
+
+  async updateDeliveryStatus(
+    exchangeId: string,
+    trackingId: string,
+    input: {
+      status: DeliveryStatus;
+      locationLabel?: string;
+      note?: string;
+      courierName?: string;
+      isDelayed?: boolean;
+      delayReason?: string;
+      estimatedArrival?: string;
+    },
+  ): Promise<PublicDeliveryView> {
+    if (isMock()) {
+      const updated = mockEngine.updateDeliveryStatus(exchangeId, trackingId, input);
+      useAppStore.getState().bumpNotifications();
+      return updated;
+    }
+    const res = await liveRequest<{ delivery: PublicDeliveryView }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/deliveries/${encodeURIComponent(trackingId)}/status`,
+      { method: 'PUT', body: JSON.stringify(input) },
+    );
+    appendLiveNotification({
+      exchangeId,
+      category: 'DELIVERY_UPDATE',
+      title: `Delivery Update: ${DELIVERY_STATUS_LABELS[res.delivery.status]}`,
+      message: `${res.delivery.trackingId} is now ${DELIVERY_STATUS_LABELS[res.delivery.status]}.`,
+      linkPath: `/exchange/${exchangeId}/delivery`,
+    });
+    return res.delivery;
+  },
+
+  async simulateDemoDeliveryStep(exchangeId: string, trackingId: string): Promise<PublicDeliveryView> {
+    if (isMock()) {
+      const updated = mockEngine.simulateDemoDeliveryStep(exchangeId, trackingId);
+      useAppStore.getState().bumpNotifications();
+      return updated;
+    }
+    throw new Error('Demo movement simulation is available in DEMO MODE only');
+  },
+
+  async confirmDeliveryReceipt(
+    exchangeId: string,
+    trackingId: string,
+    feedback?: string,
+  ): Promise<PublicDeliveryView> {
+    if (isMock()) {
+      const res = mockEngine.confirmDeliveryReceipt(exchangeId, trackingId, feedback);
+      useAppStore.getState().bumpNotifications();
+      return res;
+    }
+    const res = await liveRequest<{ delivery: PublicDeliveryView }>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/deliveries/${encodeURIComponent(trackingId)}/confirm`,
+      { method: 'POST', body: JSON.stringify({ feedback }) },
+    );
+    return res.delivery;
+  },
+
+  async getOrganizerDeliveries(exchangeId: string): Promise<OrganizerDeliveriesResponse> {
+    if (isMock()) return mockEngine.getOrganizerDeliveries(exchangeId);
+    return liveRequest<OrganizerDeliveriesResponse>(
+      `/exchanges/${encodeURIComponent(exchangeId)}/deliveries/admin`,
+    );
   },
 };

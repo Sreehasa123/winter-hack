@@ -24,6 +24,7 @@ interface AppState {
   drawAnimationActive: boolean;
   tourOpen: boolean;
   toasts: ToastItem[];
+  notificationsRevision: number;
   setUser: (user: AuthUserSummary | null) => void;
   setLiteMode: (enabled: boolean) => void;
   setSnowIntensity: (value: number) => void;
@@ -34,6 +35,7 @@ interface AppState {
   setTourOpen: (open: boolean) => void;
   addToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
+  bumpNotifications: () => void;
 }
 
 function detectInitialLiteMode(): boolean {
@@ -57,7 +59,8 @@ export const useAppStore = create<AppState>((set) => ({
   drawAnimationActive: false,
   tourOpen: false,
   toasts: [],
-  setUser: (user) => set({ user }),
+  notificationsRevision: 0,
+  setUser: (user) => set((s) => ({ user, notificationsRevision: s.notificationsRevision + 1 })),
   setLiteMode: (liteMode) => set({ liteMode }),
   setSnowIntensity: (snowIntensity) => set({ snowIntensity }),
   toggleTimeOfDay: () => set((s) => ({ timeOfDay: s.timeOfDay === 'dusk' ? 'day' : 'dusk' })),
@@ -78,4 +81,5 @@ export const useAppStore = create<AppState>((set) => ({
       ],
     })),
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  bumpNotifications: () => set((s) => ({ notificationsRevision: s.notificationsRevision + 1 })),
 }));

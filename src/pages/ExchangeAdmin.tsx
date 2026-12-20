@@ -1,9 +1,12 @@
 import {
+  ArrowRight,
+  Bell,
   CheckCircle2,
   Clock,
   Copy,
+  Eye,
+  EyeOff,
   Gift,
-  Mail,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -13,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type { ForbiddenPairInput } from '../../amplify/functions/shared/types';
 import { VisualPairPicker } from '../components/forms/CreateExchangeWizard';
+import { MysteryOrganizerPanel } from '../components/mystery/MysteryOrganizerPanel';
 import { SceneCanvas } from '../components/three/SceneCanvas';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -21,7 +25,7 @@ import { Dialog, DialogContent, DialogTrigger } from '../components/ui/dialog';
 import { Skeleton } from '../components/ui/skeleton';
 import { useCountdown } from '../hooks/useCountdown';
 import { api } from '../lib/api';
-import type { ExchangeDetailResponse } from '../lib/mockEngine';
+import type { AdminPairingEntry, ExchangeDetailResponse } from '../lib/mockEngine';
 import { playJingle } from '../lib/sound';
 import { formatBudget, formatDateShort } from '../lib/utils';
 import { useAppStore } from '../store/useAppStore';
@@ -36,6 +40,8 @@ export default function ExchangeAdmin() {
 
   const [detail, setDetail] = useState<ExchangeDetailResponse | null>(null);
   const [pairs, setPairs] = useState<ForbiddenPairInput[]>([]);
+  const [adminPairings, setAdminPairings] = useState<AdminPairingEntry[]>([]);
+  const [showAdminPairings, setShowAdminPairings] = useState(true);
   const [loading, setLoading] = useState(true);
   const [drawConfirmOpen, setDrawConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -46,6 +52,15 @@ export default function ExchangeAdmin() {
       const data = await api.getExchangeDetail(exchangeId);
       setDetail(data);
       setPairs(data.forbiddenPairs.map((p) => ({ userAId: p.userAId, userBId: p.userBId })));
+      if (
+        api.isMockMode() &&
+        data.exchange.status === 'DRAWN' &&
+        data.exchange.organizerId === user?.userId
+      ) {
+        setAdminPairings(await api.getAdminPairings(exchangeId));
+      } else {
+        setAdminPairings([]);
+      }
     } catch (err) {
       addToast({
         title: 'Could not load exchange',
@@ -188,10 +203,27 @@ export default function ExchangeAdmin() {
               <Link to={`/exchange/${exchange.id}/wishlist`}>
                 <Button variant="outline">My Wishlist</Button>
               </Link>
+              <Link to={`/exchange/${exchange.id}/memories`}>
+                <Button variant="outline">Memories &amp; Moments</Button>
+              </Link>
+              <Link to={`/exchange/${exchange.id}/memory-wall`}>
+                <Button variant="outline">Memory Wall</Button>
+              </Link>
+              <Link to={`/exchange/${exchange.id}/mystery`}>
+                <Button variant="outline">Mystery Detective</Button>
+              </Link>
+              <Link to={`/exchange/${exchange.id}/delivery`}>
+                <Button variant="outline">Delivery Tracker</Button>
+              </Link>
+              {isOrganizer && (
+                <Link to={`/exchange/${exchange.id}/deliveries-admin`}>
+                  <Button variant="secondary">Manage Deliveries</Button>
+                </Link>
+              )}
               {exchange.status === 'DRAWN' && (
                 <Link to={`/exchange/${exchange.id}/draw`}>
                   <Button variant="gold">
-                    <Sparkles className="h-4 w-4" /> Unwrap My Match
+                    <Sparkles className="h-4 w-4" /> My Giftee Match
                   </Button>
                 </Link>
               )}
@@ -237,16 +269,16 @@ export default function ExchangeAdmin() {
                   variant="secondary"
                   disabled={busy}
                   onClick={async () => {
-                    const r = await api.resendInvites(exchange.id);
+                    const r = await api.sendExchangeReminder(exchange.id);
                     addToast({
-                      title: 'Invite reminder dispatched',
-                      description: `${r.sent} sent via SES, ${r.fallbackLogged} logged in sandbox.`,
+                      title: 'In-app reminder sent',
+                      description: `Notified ${r.notifiedCount} active participant(s).`,
                       variant: 'success',
                     });
                     await load();
                   }}
                 >
-                  <Mail className="h-3.5 w-3.5" /> Resend Invites
+                  <Bell className="h-3.5 w-3.5" /> Send Reminder
                 </Button>
               </div>
             </div>
@@ -394,6 +426,73 @@ export default function ExchangeAdmin() {
                 ))}
               </ul>
             </Card>
+
+            {isOrganizer && exchange.status === 'DRAWN' && api.isMockMode() && (
+              <Card>
+                <CardHeader>
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="flex items-center gap-2 text-lg">
+                      <Gift className="h-5 w-5 text-[#F5C542]" />
+                      All Secret Santa Pairings (Admin Demo)
+                    </CardTitle>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setShowAdminPairings((prev) => !prev)}
+                    >
+                      {showAdminPairings ? (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5" /> Hide
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="h-3.5 w-3.5" /> Reveal
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                  <CardDescription>
+                    Organizer-only local Demo Mode view showing each Secret Santa and their assigned
+                    recipient.
+                  </CardDescription>
+                </CardHeader>
+
+                {showAdminPairings && (
+                  <ul className="space-y-2 text-sm">
+                    {adminPairings.map((entry) => (
+                      <li
+                        key={entry.giverId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/50 px-3.5 py-2.5 text-slate-100"
+                      >
+                        <div>
+                          <span className="font-semibold text-white">{entry.giverName}</span>
+                          {entry.giverCity && (
+                            <span className="ml-1.5 text-xs text-slate-400">
+                              ({entry.giverCity})
+                            </span>
+                          )}
+                        </div>
+                        <ArrowRight className="h-4 w-4 shrink-0 text-[#F5C542]" />
+                        <div className="text-right">
+                          <span className="font-semibold text-emerald-300">
+                            {entry.receiverName}
+                          </span>
+                          {entry.receiverCity && (
+                            <span className="ml-1.5 text-xs text-slate-400">
+                              ({entry.receiverCity})
+                            </span>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+            )}
+
+            {isOrganizer && (
+              <MysteryOrganizerPanel exchangeId={exchange.id} onUpdated={() => void load()} />
+            )}
           </div>
         </div>
       </main>

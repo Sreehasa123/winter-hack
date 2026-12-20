@@ -19,6 +19,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
+import { NotificationCenter } from './NotificationCenter';
 
 export function Navbar() {
   const navigate = useNavigate();
@@ -127,7 +128,7 @@ export function Navbar() {
             <HelpCircle className="h-4 w-4" />
           </Button>
 
-          {api.isMockMode() && user && (
+          {api.isMockMode() && user && mockEngine.isOrganizerOfAnyExchange(user.userId) && (
             <select
               aria-label="Switch demo participant account"
               value={user.userId}
@@ -156,6 +157,7 @@ export function Navbar() {
 
           {user ? (
             <div className="flex items-center gap-2">
+              <NotificationCenter />
               <Link to="/dashboard">
                 <Button size="sm" variant="outline">
                   <UserCheck className="h-3.5 w-3.5" />

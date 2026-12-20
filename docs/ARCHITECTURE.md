@@ -2,7 +2,7 @@
 
 ## Overview
 
-**Secret Santa, Sorted** is built on **AWS Amplify Gen 2** (`amplify/backend.ts`), pairing a responsive **React 18 + TypeScript + React Three Fiber** frontend with a serverless, zero-leak backend on **Amazon Cognito**, **Amazon API Gateway (HTTP API)**, **AWS Lambda**, **Amazon DynamoDB**, **Amazon SES**, and **Amazon CloudWatch**.
+**Secret Santa, Sorted** is built on **AWS Amplify Gen 2** (`amplify/backend.ts`), pairing a responsive **React 18 + TypeScript + React Three Fiber** frontend with a serverless, zero-leak backend on **Amazon Cognito**, **Amazon API Gateway (HTTP API)**, **AWS Lambda**, **Amazon DynamoDB**, and **Amazon CloudWatch**.
 
 ## Mermaid Architecture Diagram
 
@@ -18,12 +18,10 @@ flowchart LR
   APIGW --> L4["get-my-assignment Lambda"]
   APIGW --> L5["handle-dropout Lambda"]
   APIGW --> L6["get-recipient-wishlist Lambda"]
-  APIGW --> L7["send-notifications Lambda"]
+  APIGW --> L7["delivery-tracker Lambda"]
 
-  L1 & L2 & L3 & L4 & L5 & L6 --> DDB1["DynamoDB (Amplify Data Models)"]
-  L3 & L4 & L5 & L6 --> DDB2["DynamoDB Assignment Table (KMS Encrypted, Lambda-Only IAM)"]
-  L3 & L5 -->|Async Invoke| L7
-  L7 --> SES["Amazon SES (Sandbox Fallback Logging)"]
+  L1 & L2 & L3 & L4 & L5 & L6 & L7 --> DDB1["DynamoDB (Amplify Data Models)"]
+  L3 & L4 & L5 & L6 & L7 --> DDB2["DynamoDB Assignment Table (KMS Encrypted, Lambda-Only IAM)"]
   APIGW & L1 & L3 & L5 --> CW["CloudWatch Logs (KMS) & Powertools Metrics"]
 ```
 
